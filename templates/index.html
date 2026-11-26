@@ -604,7 +604,7 @@ tr.group-row td {
             <tr>
               <th>Turma</th>
               <th>Alunos</th>
-              <th style="width: 110px;" class="text-center">Ações</th>
+              <th style="width: 150px;" class="text-center">Ações</th>
             </tr>
           </thead>
           <tbody>
@@ -681,7 +681,7 @@ tr.group-row td {
             <tr>
               <th>Matéria</th>
               <th>Professor(es)</th>
-              <th style="width: 80px;" class="text-center">Ações</th>
+              <th style="width: 110px;" class="text-center">Ações</th>
             </tr>
           </thead>
           <tbody>
@@ -689,6 +689,7 @@ tr.group-row td {
           </tbody>
         </table>
       </div>
+      <div class="msg" id="m-lista-msg"></div>
     </div>
   </div>
 
@@ -1272,6 +1273,32 @@ function renderAlunos(){
   tb.innerHTML=html;
 }
 
+async function renomearTurma(turma){   // turma: valor sem escape (veio de data-t)
+  const msg=document.getElementById('t-sync-msg');
+  const digitado=prompt(`Novo nome para a turma "${turma}":`,turma);
+  if(digitado===null) return;
+  const novo=digitado.trim();
+  if(!novo){
+    msg.style.color='#ef4444';
+    msg.textContent='Informe o novo nome da turma.';
+    return;
+  }
+  if(novo===turma){
+    msg.style.color='#ef4444';
+    msg.textContent='O novo nome é igual ao atual.';
+    return;
+  }
+  const r=await api('/api/turmas/'+encodeURIComponent(turma),'PUT',{novo});
+  if(r.ok){
+    await refresh();
+    msg.style.color='#10b981';
+    msg.textContent=`✓ Turma "${turma}" renomeada para "${textoDe(r.turma)}". Alunos, atribuições e conteúdo lecionado foram atualizados.`;
+  }else{
+    msg.style.color='#ef4444';
+    msg.textContent=r.erro||'Não foi possível renomear a turma.';
+  }
+}
+
 async function sincronizarTurma(turma){   // turma: valor sem escape (veio de data-t)
   const msg=document.getElementById('t-sync-msg');
   const mats=[...new Set((dados.atribuicoes||[]).filter(a=>a.turma===chaveDe(turma)).map(a=>a.materia))];
@@ -1308,6 +1335,7 @@ function renderTurmas(){
       <td class="font-medium">${nome}</td>
       <td>${qtd}</td>
       <td class="text-center">
+        <button class="btn-icon btn-edit" title="Renomear turma" data-t="${nome}" onclick="renomearTurma(this.dataset.t)"><i class="ti ti-pencil"></i></button>
         <button class="btn-icon btn-edit" title="Associar alunos às matérias" data-t="${nome}" onclick="sincronizarTurma(this.dataset.t)"><i class="ti ti-refresh"></i></button>
         <button class="btn-icon btn-delete" onclick="delTurma('${nome.replace(/'/g,"\\'")}')"><i class="ti ti-trash"></i></button>
       </td>
@@ -1327,6 +1355,7 @@ function renderMaterias(){
       <td class="font-medium">${nome}</td>
       <td>${professoresDaMateria(nome)}</td>
       <td class="text-center">
+        <button class="btn-icon btn-edit" title="Renomear matéria" data-m="${nome}" onclick="renomearMateria(this.dataset.m)"><i class="ti ti-pencil"></i></button>
         <button class="btn-icon btn-delete" onclick="delMateria('${nome}')"><i class="ti ti-trash"></i></button>
       </td>
     </tr>
@@ -1625,6 +1654,32 @@ async function addMateria(){
   }else{
     msg.style.color='#ef4444';
     msg.textContent=r.erro;
+  }
+}
+
+async function renomearMateria(materia){   // materia: valor sem escape (veio de data-m)
+  const msg=document.getElementById('m-lista-msg');
+  const digitado=prompt(`Novo nome para a matéria "${materia}":`,materia);
+  if(digitado===null) return;
+  const novo=digitado.trim();
+  if(!novo){
+    msg.style.color='#ef4444';
+    msg.textContent='Informe o novo nome da matéria.';
+    return;
+  }
+  if(novo===materia){
+    msg.style.color='#ef4444';
+    msg.textContent='O novo nome é igual ao atual.';
+    return;
+  }
+  const r=await api('/api/materias/'+encodeURIComponent(materia),'PUT',{novo});
+  if(r.ok){
+    await refresh();
+    msg.style.color='#10b981';
+    msg.textContent=`✓ Matéria "${materia}" renomeada para "${textoDe(r.materia)}". Chamadas, notas, conteúdo, atribuições e associações dos alunos foram mantidos.`;
+  }else{
+    msg.style.color='#ef4444';
+    msg.textContent=r.erro||'Não foi possível renomear a matéria.';
   }
 }
 
