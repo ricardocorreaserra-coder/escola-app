@@ -812,6 +812,40 @@ def add_materia():
     save(d)
     return jsonify({"ok": True})
 
+@app.route("/api/materias/<nome>", methods=["PUT"])
+@papel_required("admin", "secretaria")
+def renomear_materia(nome):
+    """Troca o nome da matéria em TODOS os lugares onde ele é chave, numa única gravação:
+    cadastro de matérias (com chamadas, notas e conteúdo, que vão junto), lista de matérias de cada
+    aluno e atribuições."""
+    d = load()
+    nome = sanitize(nome)
+    novo = sanitize((request.get_json(silent=True) or {}).get("novo", ""))
+    if nome not in d["materias"]:
+        return jsonify({"erro": "Matéria não encontrada."}), 404
+    if not novo:
+        return jsonify({"erro": "Informe o novo nome da matéria."}), 400
+    if novo == nome:
+        return jsonify({"erro": "O novo nome é igual ao atual."}), 400
+    if novo in d["materias"]:
+        return jsonify({"erro": "Já existe uma matéria com esse nome."}), 400
+    # mantém a posição da matéria no dicionário
+    d["materias"] = {(novo if k == nome else k): v for k, v in d["materias"].items()}
+    for a in d.get("atribuicoes", []):
+        if a.get("materia") == nome:
+            a["materia"] = novo
+    qtd = 0
+    for aluno in d["alunos"].values():
+        lista = aluno.get("materias", [])
+        if nome in lista:
+            aluno["materias"] = [novo if m == nome else m for m in lista]
+            if aluno["materias"].count(novo) > 1:   # já tinha uma entrada com o nome novo: não duplicar
+                vistos = []
+                aluno["materias"] = [m for m in aluno["materias"] if not (m in vistos or vistos.append(m))]
+            qtd += 1
+    save(d)
+    return jsonify({"ok": True, "materia": novo, "alunos": qtd})
+
 @app.route("/api/materias/<nome>", methods=["DELETE"])
 @papel_required("admin", "secretaria")
 def del_materia(nome):
@@ -1114,6 +1148,40 @@ def add_turma():
     d["turmas"][nome] = {}
     save(d)
     return jsonify({"ok": True})
+
+@app.route("/api/turmas/<nome>", methods=["PUT"])
+@papel_required("admin", "secretaria")
+def renomear_turma(nome):
+    """Troca o nome da turma em TODOS os lugares onde ele é chave, numa única gravação:
+    lista de turmas, `turma` de cada aluno, atribuições e conteúdo lecionado (por matéria)."""
+    d = load()
+    nome = sanitize(nome)
+    novo = sanitize((request.get_json(silent=True) or {}).get("novo", ""))
+    if nome not in d["turmas"]:
+        return jsonify({"erro": "Turma não encontrada."}), 404
+    if not novo:
+        return jsonify({"erro": "Informe o novo nome da turma."}), 400
+    if novo == nome:
+        return jsonify({"erro": "O novo nome é igual ao atual."}), 400
+    if novo in d["turmas"]:
+        return jsonify({"erro": "Já existe uma turma com esse nome."}), 400
+    # mantém a posição da turma no dicionário
+    d["turmas"] = {(novo if k == nome else k): v for k, v in d["turmas"].items()}
+    for a in d.get("atribuicoes", []):
+        if a.get("turma") == nome:
+            a["turma"] = novo
+    for m in d["materias"].values():
+        cont = m.get("conteudos")
+        if cont and nome in cont:
+            antigo = cont.pop(nome)
+            cont[novo] = {**(cont.get(novo) or {}), **antigo}
+    qtd = 0
+    for aluno in d["alunos"].values():
+        if aluno.get("turma") == nome:
+            aluno["turma"] = novo
+            qtd += 1
+    save(d)
+    return jsonify({"ok": True, "turma": novo, "alunos": qtd})
 
 @app.route("/api/turmas/<nome>", methods=["DELETE"])
 @papel_required("admin", "secretaria")
