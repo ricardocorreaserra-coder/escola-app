@@ -952,7 +952,7 @@ tr.group-row td {
     <div class="card">
       <h3>Exportar Diário de Classe</h3>
       <p style="font-size:13px; color:#64748b; margin-bottom:14px">
-        Gera o diário com a lista de alunos, frequência, avaliações, médias e faltas da turma/matéria escolhida, em planilha (.xlsx) ou em PDF. Cada dia de aula conta como 4 horas-aula (aulas dadas e faltas).
+        Gera o diário em PDF, no modelo da escola (frente e verso), com a lista de alunos, frequência, avaliações, médias e faltas da turma/matéria escolhida. Cada dia de aula conta como 4 horas-aula (aulas dadas e faltas).
       </p>
       <div class="form-row">
         <div class="form-group">
@@ -974,8 +974,7 @@ tr.group-row td {
           <input id="dr-curso" placeholder="Curso (opcional)">
         </div>
       </div>
-      <button class="btn btn-primary" onclick="baixarDiario()"><i class="ti ti-download"></i> Baixar Diário (.xlsx)</button>
-      <button class="btn btn-blue" onclick="baixarDiarioPDF()" style="margin-left:8px"><i class="ti ti-file-type-pdf"></i> Baixar PDF</button>
+      <button class="btn btn-blue" onclick="baixarDiarioPDF()"><i class="ti ti-file-type-pdf"></i> Baixar Diário (PDF)</button>
       <div class="msg" id="dr-msg"></div>
     </div>
   </div>
@@ -2372,24 +2371,6 @@ document.getElementById('ch-data').value=new Date().toISOString().split('T')[0];
 document.getElementById('cl-data').value=new Date().toISOString().split('T')[0];
 document.getElementById('modal-editar').addEventListener('click',function(e){if(e.target===this)fecharModal();});
 document.getElementById('modal-senha').addEventListener('click',function(e){if(e.target===this)fecharModalSenha();});
-
-function baixarDiario(){
-  const turma=document.getElementById('dr-turma').value;
-  const materia=document.getElementById('dr-materia').value;
-  const instituicao=document.getElementById('dr-instituicao').value.trim();
-  const curso=document.getElementById('dr-curso').value.trim();
-  const msg=document.getElementById('dr-msg');
-  if(!turma||!materia){
-    msg.style.color='#ef4444';
-    msg.textContent='Selecione turma e matéria.';
-    return;
-  }
-  msg.style.color='#10b981';
-  msg.textContent='Gerando arquivo...';
-  const params=new URLSearchParams({turma,materia,instituicao,curso});
-  window.location.href='/api/diario?'+params.toString();
-  setTimeout(()=>{ msg.textContent=''; },2000);
-}
 
 async function baixarDiarioPDF(){
   const turma=document.getElementById('dr-turma').value;
