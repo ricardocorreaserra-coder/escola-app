@@ -411,7 +411,7 @@ def _dar_materias_da_turma(d, aluno, turma):
     """Dá ao aluno as matérias atribuídas à turma. Retorna as que foram acrescentadas.
     Só acrescenta; nunca retira nada."""
     novas = []
-    if not turma:
+    if not turma or aluno.get("temporario"):   # temporário só tem as matérias que foram escolhidas
         return novas
     lista = aluno.setdefault("materias", [])
     for m in _materias_da_turma(d, turma):
@@ -473,13 +473,30 @@ def add_aluno():
         return jsonify({"erro": "Aluno já cadastrado."}), 400
     if turma and turma not in d["turmas"]:
         return jsonify({"erro": "Turma não encontrada."}), 404
+    temporario = bool(body.get("temporario"))
+    escolhidas = []
+    if temporario:
+        if not turma:
+            return jsonify({"erro": "Aluno temporário precisa de uma turma: aquela em que vai repor a matéria."}), 400
+        for m in (body.get("materias") or []):
+            m = sanitize(m)
+            if m not in _materias_da_turma(d, turma):
+                return jsonify({"erro": f"A matéria {html.unescape(m)} não é lecionada nesta turma (não há professor atribuído)."}), 400
+            if m not in escolhidas:
+                escolhidas.append(m)
+        if not escolhidas:
+            return jsonify({"erro": "Escolha ao menos uma matéria para o aluno temporário."}), 400
     mat = str(uuid.uuid4())[:8]
     while mat in d["alunos"]:
         mat = str(uuid.uuid4())[:8]
-    d["alunos"][mat] = {"nome": nome, "materias": [], "turma": turma}
-    novas = _dar_materias_da_turma(d, d["alunos"][mat], turma)
+    d["alunos"][mat] = {"nome": nome, "materias": escolhidas, "turma": turma}
+    if temporario:
+        d["alunos"][mat]["temporario"] = True
+        novas = []
+    else:
+        novas = _dar_materias_da_turma(d, d["alunos"][mat], turma)
     save(d)
-    return jsonify({"ok": True, "materias_associadas": novas})
+    return jsonify({"ok": True, "materias_associadas": novas, "temporario": temporario})
 
 @app.route("/api/alunos/importar", methods=["POST"])
 @papel_required("admin", "secretaria")
@@ -580,18 +597,27 @@ def edit_aluno(matricula):
         return jsonify({"erro": "Nome é obrigatório."}), 400
     if any(a["nome"].lower() == nome.lower() and k != matricula for k, a in d["alunos"].items()):
         return jsonify({"erro": "Já existe um aluno com esse nome."}), 400
-    d["alunos"][matricula]["nome"] = nome
-    novas = []
+    aluno = d["alunos"][matricula]
+    aluno["nome"] = nome
+    era_temp = bool(aluno.get("temporario"))
+    if "temporario" in body:
+        if body.get("temporario"):
+            aluno["temporario"] = True
+        else:
+            aluno.pop("temporario", None)
+    mudou = False
     if "turma" in body:
         turma = sanitize(body.get("turma", "")) if body.get("turma") else ""
         if turma and turma not in d["turmas"]:
             return jsonify({"erro": "Turma não encontrada."}), 404
-        mudou = turma != d["alunos"][matricula].get("turma", "")
-        d["alunos"][matricula]["turma"] = turma
-        if mudou:
-            novas = _dar_materias_da_turma(d, d["alunos"][matricula], turma)
+        mudou = turma != aluno.get("turma", "")
+        aluno["turma"] = turma
+    if aluno.get("temporario") and not aluno.get("turma"):
+        return jsonify({"erro": "Aluno temporário precisa de uma turma: aquela em que vai repor a matéria."}), 400
+    virou_regular = era_temp and not aluno.get("temporario")
+    novas = _dar_materias_da_turma(d, aluno, aluno.get("turma", "")) if (mudou or virou_regular) else []
     save(d)
-    return jsonify({"ok": True, "materias_associadas": novas})
+    return jsonify({"ok": True, "materias_associadas": novas, "temporario": bool(aluno.get("temporario"))})
 
 @app.route("/api/alunos/<matricula>/materias", methods=["POST"])
 @papel_required("admin", "secretaria")
@@ -747,7 +773,7 @@ def associar_turma_materia(turma):
         return jsonify({"erro": "Matéria não encontrada."}), 404
     afetados = 0
     for aluno in d["alunos"].values():
-        if aluno.get("turma") == turma and materia not in aluno.get("materias", []):
+        if aluno.get("turma") == turma and not aluno.get("temporario") and materia not in aluno.get("materias", []):
             aluno.setdefault("materias", []).append(materia)
             afetados += 1
     save(d)
@@ -799,15 +825,27 @@ def add_materia():
     curso = sanitize(request.json.get("curso", "")) if request.json.get("curso") else ""
     if not nome:
         return jsonify({"erro": "Nome da matéria é obrigatório."}), 400
-    if nome in d["materias"]:
-        return jsonify({"erro": "Matéria já existe."}), 400
     if prof and prof not in d["professores"]:
         return jsonify({"erro": "Professor não encontrado."}), 404
     if curso and curso not in d["cursos"]:
         return jsonify({"erro": "Curso não encontrado."}), 404
-    d["materias"][nome] = {"professor": prof, "curso": curso, "chamadas": {}, "notas": {}, "conteudos": {}}
+    # O nome é a chave da matéria e precisa ser único. Mesmo nome em outro curso é permitido:
+    # a nova matéria recebe o curso entre parênteses, ex.: "Anatomia (Enfermagem)".
+    chave = nome
+    if chave in d["materias"]:
+        existente = d["materias"][chave].get("curso", "")
+        if not curso:
+            return jsonify({"erro": "Já existe uma matéria com esse nome. Para cadastrar outra com o mesmo nome, escolha o curso dela."}), 400
+        if existente == curso:
+            return jsonify({"erro": "Já existe uma matéria com esse nome neste curso."}), 400
+        chave = f"{nome} ({curso})"
+        if chave in d["materias"]:
+            return jsonify({"erro": "Já existe uma matéria com esse nome neste curso."}), 400
+    if len(chave) > 100:
+        return jsonify({"erro": "Nome da matéria muito longo."}), 400
+    d["materias"][chave] = {"professor": prof, "curso": curso, "chamadas": {}, "notas": {}, "conteudos": {}}
     save(d)
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "nome": chave})
 
 @app.route("/api/materias/<nome>", methods=["PUT"])
 @papel_required("admin", "secretaria")
@@ -974,7 +1012,7 @@ def add_atribuicao():
     afetados = 0
     if associar:
         for aluno in d["alunos"].values():
-            if aluno.get("turma") == turma and materia not in aluno.get("materias", []):
+            if aluno.get("turma") == turma and not aluno.get("temporario") and materia not in aluno.get("materias", []):
                 aluno.setdefault("materias", []).append(materia)
                 afetados += 1
     save(d)
@@ -1209,7 +1247,7 @@ def assoc_turma(matricula):
         return jsonify({"erro": "Turma não encontrada."}), 404
     mudou = turma != d["alunos"][matricula].get("turma", "")
     d["alunos"][matricula]["turma"] = turma
-    novas = _dar_materias_da_turma(d, d["alunos"][matricula], turma) if mudou else []
+    novas = _dar_materias_da_turma(d, d["alunos"][matricula], turma) if mudou else []   # temporário: nada automático
     save(d)
     return jsonify({"ok": True, "materias_associadas": novas})
 
@@ -1401,16 +1439,19 @@ def gerar_diario_pdf_rota():
     return send_file(buf, as_attachment=True, download_name=nome_arquivo, mimetype="application/pdf")
 
 @app.route("/api/backup", methods=["GET"])
-@papel_required("admin")
+@papel_required("admin", "secretaria")
 def exportar_backup():
     d = load()
+    if papel_do_usuario(_usuario_atual(d)) != "admin":
+        # a secretária recebe o backup sem os logins (hashes de senha): ela não precisa deles
+        d = {k: v for k, v in d.items() if k != "usuarios"}
     conteudo = json.dumps(d, ensure_ascii=False, indent=2)
     buf = BytesIO(conteudo.encode("utf-8"))
     nome_arquivo = f"backup_escola_{datetime.datetime.now().strftime('%Y-%m-%d_%H%M')}.json"
     return send_file(buf, as_attachment=True, download_name=nome_arquivo, mimetype="application/json")
 
 @app.route("/api/backup/restaurar", methods=["POST"])
-@papel_required("admin")
+@papel_required("admin", "secretaria")
 def restaurar_backup():
     body = request.json or {}
     novo = body.get("dados")
@@ -1421,9 +1462,13 @@ def restaurar_backup():
     if not all(isinstance(novo.get(k), dict) for k in chaves_esperadas):
         return jsonify({"erro": "Esse arquivo não parece ser um backup válido deste sistema."}), 400
 
-    # Nunca restaura para um estado sem nenhum usuário (evita perder o acesso ao sistema)
-    if not isinstance(novo.get("usuarios"), dict) or not novo.get("usuarios"):
-        novo["usuarios"] = load().get("usuarios", {})
+    # Nunca restaura para um estado sem nenhum usuário (evita perder o acesso ao sistema).
+    # A secretária nunca altera usuários: os logins atuais sempre permanecem (ela não pode se
+    # promover a administradora com um arquivo adulterado).
+    atual = load()
+    if (papel_do_usuario(_usuario_atual(atual)) != "admin"
+            or not isinstance(novo.get("usuarios"), dict) or not novo.get("usuarios")):
+        novo["usuarios"] = atual.get("usuarios", {})
     if "config" not in novo or not isinstance(novo.get("config"), dict):
         novo["config"] = {}
     if not isinstance(novo.get("atribuicoes"), list):
