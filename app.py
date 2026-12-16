@@ -10,6 +10,7 @@ from diario_pdf import (
     gerar_diario_pdf, AULAS_POR_DIA,
     NOTA_MAXIMA, MEDIA_APROVACAO, AVAL_RECUPERACAO,
     eh_recuperacao, valor_da_avaliacao, avaliacoes_do_diario, rotulo_avaliacao, calcular_situacao,
+    calculo_da_materia, CALCULO_SOMA,
 )
 
 app = Flask(__name__)
@@ -1359,8 +1360,31 @@ def salvar_notas():
         permitidas = turmas_permitidas(d, ud, materia)
         if not permitidas:
             return jsonify({"erro": "Você não leciona esta matéria."}), 403
+    mat_dados = d["materias"][materia]
+    # Modo de cálculo (média aritmética ou soma de pontos) e valor máximo de cada avaliação
+    calculo = body.get("calculo")
+    if calculo is not None and calculo not in ("media", "soma"):
+        return jsonify({"erro": "Modo de cálculo inválido."}), 400
+    if calculo is None:
+        calculo = calculo_da_materia(mat_dados)
+    pesos = dict(mat_dados.get("pesos") or {})
+    input_pesos = body.get("pesos") or {}
+    if not isinstance(input_pesos, dict):
+        return jsonify({"erro": "Dados inválidos."}), 400
+    for av, v in input_pesos.items():
+        av = sanitize(av)
+        if not av or eh_recuperacao(av):
+            continue
+        try:
+            n = float(str(v).replace(",", "."))
+        except (ValueError, TypeError):
+            continue
+        if 0 < n <= NOTA_MAXIMA:
+            pesos[av] = n
+        elif calculo == "soma":
+            return jsonify({"erro": f"O valor da avaliação “{av}” deve ser maior que 0 e no máximo {NOTA_MAXIMA}."}), 400
     # Mescla por aluno: alunos que não vieram na requisição (ex.: de outra turma) mantêm as notas.
-    notas_materia = d["materias"][materia].setdefault("notas", {})
+    notas_materia = mat_dados.setdefault("notas", {})
     for mat_aluno, evals in input_notas.items():
         mat_aluno = sanitize(mat_aluno)
         aluno = d["alunos"].get(mat_aluno)
@@ -1389,6 +1413,20 @@ def salvar_notas():
         notas_materia.pop(mat_aluno, None)
         if aluno_grades:
             notas_materia[mat_aluno] = aluno_grades
+    if calculo == "soma":
+        # Toda nota (menos a recuperação) precisa ter valor definido e não pode passar dele.
+        for reg in notas_materia.values():
+            for av, n in reg.items():
+                if eh_recuperacao(av):
+                    continue
+                if av not in pesos:
+                    return jsonify({"erro": f"Informe o valor da avaliação “{av}”."}), 400
+                if n > pesos[av] + 1e-9:
+                    return jsonify({"erro": f"Há nota maior que o valor da avaliação “{av}” ({pesos[av]:g})."}), 400
+        mat_dados["calculo"] = "soma"
+    else:
+        mat_dados.pop("calculo", None)
+    mat_dados["pesos"] = pesos
     save(d)
     return jsonify({"ok": True})
 
@@ -1434,7 +1472,8 @@ def gerar_diario_pdf_rota():
             logo_bytes = None
 
     buf = gerar_diario_pdf(instituicao, curso, materia, professor_da_turma(d, turma, materia), turma, ano,
-                           alunos, datas, chamadas, avals, notas, conteudos, logo_bytes)
+                           alunos, datas, chamadas, avals, notas, conteudos, logo_bytes,
+                           calculo=calculo_da_materia(mat_dados), pesos=mat_dados.get("pesos") or {})
     nome_arquivo = f"Diario_{turma}_{materia}.pdf".replace(" ", "_")
     return send_file(buf, as_attachment=True, download_name=nome_arquivo, mimetype="application/pdf")
 
