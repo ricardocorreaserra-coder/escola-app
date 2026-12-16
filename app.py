@@ -145,6 +145,8 @@ def _turmas_da_materia(d, nome):
     ts = {a.get("turma") for a in d.get("atribuicoes", []) if a.get("materia") == nome and a.get("turma")}
     ts |= {a.get("turma") for a in d.get("alunos", {}).values()
            if nome in a.get("materias", []) and a.get("turma")}
+    for a in d.get("alunos", {}).values():
+        ts |= {r.get("turma") for r in a.get("reposicoes") or [] if r.get("materia") == nome and r.get("turma")}
     return {t for t in ts if t in d.get("turmas", {})}
 
 def _migrar_conteudos(d):
@@ -324,6 +326,29 @@ def papel_required(*papeis):
 
 login_required = papel_required()  # qualquer usuário logado
 
+def turma_na_materia(aluno, materia):
+    """Turma em que o aluno cursa a matéria: a da reposição, se ele repõe a matéria em outra turma;
+    senão, a turma principal."""
+    for r in aluno.get("reposicoes") or []:
+        if r.get("materia") == materia and r.get("turma"):
+            return r["turma"]
+    return aluno.get("turma", "")
+
+def _desfazer_reposicao(aluno, r):
+    """Remove a reposição; se ela foi quem deu a matéria ao aluno, a matéria sai junto (se nenhuma outra a usa)."""
+    aluno["reposicoes"] = [x for x in (aluno.get("reposicoes") or []) if x is not r]
+    if not aluno["reposicoes"]:
+        aluno.pop("reposicoes", None)
+    if r.get("adicionada") and not any(x.get("materia") == r.get("materia") for x in aluno.get("reposicoes") or []):
+        if r.get("materia") in aluno.get("materias", []):
+            aluno["materias"].remove(r["materia"])
+
+def _limpar_reposicoes_da_turma_principal(aluno):
+    """Reposição só faz sentido em OUTRA turma: se a turma principal passou a ser a da reposição, ela some."""
+    for r in list(aluno.get("reposicoes") or []):
+        if r.get("turma") == aluno.get("turma"):
+            _desfazer_reposicao(aluno, r)
+
 def turmas_permitidas(d, ud, materia):
     """Turmas em que o professor logado leciona a matéria."""
     prof = (ud or {}).get("professor", "")
@@ -443,8 +468,13 @@ def _dados_do_professor(d, ud, eu):
     alunos = {}
     for mat, a in d["alunos"].items():
         t = a.get("turma", "")
-        if t in turmas:
-            alunos[mat] = {**a, "materias": [m for m in a.get("materias", []) if (t, m) in pares]}
+        perm = [m for m in a.get("materias", []) if (turma_na_materia(a, m), m) in pares]
+        reps = [r for r in a.get("reposicoes") or [] if (r.get("turma"), r.get("materia")) in pares]
+        if t in turmas or perm:
+            item = {**a, "materias": perm, "reposicoes": reps}
+            if t not in turmas and reps:
+                item["turma"] = reps[0]["turma"]   # não revela a turma de origem ao outro professor
+            alunos[mat] = item
     materias = {}
     for nome in materias_perm:
         m = d["materias"].get(nome)
@@ -615,6 +645,7 @@ def edit_aluno(matricula):
         aluno["turma"] = turma
     if aluno.get("temporario") and not aluno.get("turma"):
         return jsonify({"erro": "Aluno temporário precisa de uma turma: aquela em que vai repor a matéria."}), 400
+    _limpar_reposicoes_da_turma_principal(aluno)
     virou_regular = era_temp and not aluno.get("temporario")
     novas = _dar_materias_da_turma(d, aluno, aluno.get("turma", "")) if (mudou or virou_regular) else []
     save(d)
@@ -636,6 +667,53 @@ def assoc_materia(matricula):
     save(d)
     return jsonify({"ok": True})
 
+@app.route("/api/alunos/<matricula>/reposicoes", methods=["POST"])
+@papel_required("admin", "secretaria")
+def add_reposicao(matricula):
+    """Aluno que repõe uma matéria em OUTRA turma (mantém a turma principal)."""
+    d = load()
+    body = request.get_json(silent=True) or {}
+    aluno = d["alunos"].get(sanitize(matricula))
+    turma = sanitize(body.get("turma", ""))
+    materia = sanitize(body.get("materia", ""))
+    if aluno is None:
+        return jsonify({"erro": "Aluno não encontrado."}), 404
+    if not turma or turma not in d["turmas"]:
+        return jsonify({"erro": "Turma não encontrada."}), 404
+    if not aluno.get("turma"):
+        return jsonify({"erro": "Defina primeiro a turma principal do aluno."}), 400
+    if turma == aluno["turma"]:
+        return jsonify({"erro": "A reposição é em OUTRA turma. Para a turma principal, use as matérias do aluno."}), 400
+    if materia not in d["materias"] or materia not in _materias_da_turma(d, turma):
+        return jsonify({"erro": "Essa matéria não é lecionada nessa turma (não há professor atribuído)."}), 400
+    reps = aluno.setdefault("reposicoes", [])
+    atual = next((r for r in reps if r.get("materia") == materia), None)
+    if atual:
+        return jsonify({"erro": f"O aluno já repõe esta matéria na turma {html.unescape(atual['turma'])}. Remova essa reposição antes."}), 400
+    adicionada = materia not in aluno.setdefault("materias", [])
+    if adicionada:
+        aluno["materias"].append(materia)
+    reps.append({"turma": turma, "materia": materia, "adicionada": adicionada})
+    save(d)
+    return jsonify({"ok": True})
+
+@app.route("/api/alunos/<matricula>/reposicoes", methods=["DELETE"])
+@papel_required("admin", "secretaria")
+def del_reposicao(matricula):
+    d = load()
+    aluno = d["alunos"].get(sanitize(matricula))
+    if aluno is None:
+        return jsonify({"erro": "Aluno não encontrado."}), 404
+    turma = sanitize(request.args.get("turma", ""))
+    materia = sanitize(request.args.get("materia", ""))
+    r = next((x for x in aluno.get("reposicoes") or []
+              if x.get("turma") == turma and x.get("materia") == materia), None)
+    if r is None:
+        return jsonify({"erro": "Reposição não encontrada."}), 404
+    _desfazer_reposicao(aluno, r)
+    save(d)
+    return jsonify({"ok": True})
+
 @app.route("/api/alunos/<matricula>/materias/<materia>", methods=["DELETE"])
 @papel_required("admin", "secretaria")
 def desassoc_materia(matricula, materia):
@@ -644,6 +722,10 @@ def desassoc_materia(matricula, materia):
     materia = sanitize(materia)
     if aluno and materia in aluno["materias"]:
         aluno["materias"].remove(materia)
+    if aluno and aluno.get("reposicoes"):   # sem a matéria, a reposição dela não tem sentido
+        aluno["reposicoes"] = [r for r in aluno["reposicoes"] if r.get("materia") != materia]
+        if not aluno["reposicoes"]:
+            aluno.pop("reposicoes", None)
     save(d)
     return jsonify({"ok": True})
 
@@ -879,6 +961,9 @@ def renomear_materia(nome):
                 vistos = []
                 aluno["materias"] = [m for m in aluno["materias"] if not (m in vistos or vistos.append(m))]
             qtd += 1
+        for r in aluno.get("reposicoes") or []:
+            if r.get("materia") == nome:
+                r["materia"] = novo
     save(d)
     return jsonify({"ok": True, "materia": novo, "alunos": qtd})
 
@@ -894,6 +979,10 @@ def del_materia(nome):
     for aluno in d["alunos"].values():
         if nome in aluno.get("materias", []):
             aluno["materias"].remove(nome)
+        if aluno.get("reposicoes"):
+            aluno["reposicoes"] = [r for r in aluno["reposicoes"] if r.get("materia") != nome]
+            if not aluno["reposicoes"]:
+                aluno.pop("reposicoes", None)
     save(d)
     return jsonify({"ok": True})
 
@@ -1216,6 +1305,9 @@ def renomear_turma(nome):
         if aluno.get("turma") == nome:
             aluno["turma"] = novo
             qtd += 1
+        for r in aluno.get("reposicoes") or []:
+            if r.get("turma") == nome:
+                r["turma"] = novo
     save(d)
     return jsonify({"ok": True, "turma": novo, "alunos": qtd})
 
@@ -1233,6 +1325,9 @@ def del_turma(nome):
     for aluno in d["alunos"].values():
         if aluno.get("turma") == nome:
             aluno["turma"] = ""
+        for r in list(aluno.get("reposicoes") or []):
+            if r.get("turma") == nome:
+                _desfazer_reposicao(aluno, r)
     save(d)
     return jsonify({"ok": True})
 
@@ -1248,6 +1343,7 @@ def assoc_turma(matricula):
         return jsonify({"erro": "Turma não encontrada."}), 404
     mudou = turma != d["alunos"][matricula].get("turma", "")
     d["alunos"][matricula]["turma"] = turma
+    _limpar_reposicoes_da_turma_principal(d["alunos"][matricula])
     novas = _dar_materias_da_turma(d, d["alunos"][matricula], turma) if mudou else []   # temporário: nada automático
     save(d)
     return jsonify({"ok": True, "materias_associadas": novas})
@@ -1306,7 +1402,7 @@ def salvar_chamada():
         aluno = d["alunos"].get(mat)
         if aluno is None:
             continue
-        if permitidas is not None and (aluno.get("turma", "") not in permitidas
+        if permitidas is not None and (turma_na_materia(aluno, materia) not in permitidas
                                        or materia not in aluno.get("materias", [])):
             continue
         for data in datas:
@@ -1390,7 +1486,7 @@ def salvar_notas():
         aluno = d["alunos"].get(mat_aluno)
         if aluno is None:
             continue
-        if permitidas is not None and (aluno.get("turma", "") not in permitidas
+        if permitidas is not None and (turma_na_materia(aluno, materia) not in permitidas
                                        or materia not in aluno.get("materias", [])):
             continue
         if not isinstance(evals, dict):
@@ -1448,7 +1544,7 @@ def gerar_diario_pdf_rota():
         return jsonify({"erro": "Você não tem permissão para esta turma/matéria."}), 403
 
     alunos = [(mat, a) for mat, a in d["alunos"].items()
-              if materia in a.get("materias", []) and a.get("turma", "") == turma]
+              if materia in a.get("materias", []) and turma_na_materia(a, materia) == turma]
     alunos.sort(key=lambda x: x[1]["nome"])
 
     mat_dados = d["materias"][materia]
