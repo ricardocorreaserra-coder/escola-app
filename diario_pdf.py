@@ -73,12 +73,29 @@ def avaliacoes_do_diario(notas, maximo=6):
     return regulares[:maximo]
 
 
-def rotulo_avaliacao(av):
-    return "REC" if av == AVAL_RECUPERACAO else av
+def rotulo_avaliacao(av, pesos=None):
+    if av == AVAL_RECUPERACAO:
+        return "REC"
+    p = (pesos or {}).get(av)
+    if isinstance(p, (int, float)) and not isinstance(p, bool):
+        return f"{html.unescape(str(av))} ({_fmt_nota(p)})"
+    return av
 
 
-def calcular_situacao(notas_aluno):
+CALCULO_MEDIA = "media"   # média aritmética (padrão)
+CALCULO_SOMA = "soma"     # soma de pontos: cada avaliação tem valor máximo e o resultado é a soma
+
+
+def calculo_da_materia(materia):
+    """'soma' ou 'media' (padrão) para o dict de uma matéria."""
+    return CALCULO_SOMA if (materia or {}).get("calculo") == CALCULO_SOMA else CALCULO_MEDIA
+
+
+def calcular_situacao(notas_aluno, calculo=CALCULO_MEDIA):
     """Aplica a regra da escola às notas de um aluno numa matéria.
+
+    calculo='media': resultado = média aritmética das avaliações.
+    calculo='soma' : resultado = soma das notas (cada avaliação vale até o seu máximo em pontos).
 
     Retorna dict: media (a que vale: a das avaliações, ou a da recuperação quando houve),
     media_avaliacoes, recuperacao (nota ou None), por_recuperacao (bool) e situacao:
@@ -89,7 +106,10 @@ def calcular_situacao(notas_aluno):
     if not regulares:
         return {"media": None, "media_avaliacoes": None, "recuperacao": rec,
                 "por_recuperacao": False, "situacao": "sem_notas"}
-    media_av = _arred2(_soma(regulares) / len(regulares))
+    if calculo == CALCULO_SOMA:
+        media_av = _arred2(_soma(regulares))
+    else:
+        media_av = _arred2(_soma(regulares) / len(regulares))
     if media_av >= MEDIA_APROVACAO:
         return {"media": media_av, "media_avaliacoes": media_av, "recuperacao": rec,
                 "por_recuperacao": False, "situacao": "aprovado"}
@@ -179,7 +199,8 @@ def _blocos_de_datas(datas):
     return [datas[i:i + N_DATAS] for i in range(0, len(datas), N_DATAS)] or [[]]
 
 
-def _frente(c, cab, grupo_ini, bloco, ultimo_bloco, alunos, chamadas, avals, notas, datas_total, continuacao):
+def _frente(c, cab, grupo_ini, bloco, ultimo_bloco, alunos, chamadas, avals, notas, datas_total, continuacao,
+            calculo=CALCULO_MEDIA, pesos=None):
     instituicao, curso, materia, professor, turma, ano, logo = cab
     xs_nome = X0 + W_NUM
     xs_data = xs_nome + W_NOME
@@ -290,8 +311,8 @@ def _frente(c, cab, grupo_ini, bloco, ultimo_bloco, alunos, chamadas, avals, not
         if k > 0:
             c.line(x, y7, x, y11)
         if ultimo_bloco and k < len(avals):
-            _rot(c, x + W_AVAL / 2, (y7 + y11) / 2, rotulo_avaliacao(avals[k]), FB, 6.5, larg=y7 - y11 - 6)
-    _rot(c, xs_media + W_MEDIA / 2, (y8 + y11) / 2, "MÉDIA", FB, 6.5, larg=y8 - y11 - 4)
+            _rot(c, x + W_AVAL / 2, (y7 + y11) / 2, rotulo_avaliacao(avals[k], pesos if calculo == CALCULO_SOMA else None), FB, 6.5, larg=y7 - y11 - 6)
+    _rot(c, xs_media + W_MEDIA / 2, (y8 + y11) / 2, ("TOTAL" if calculo == CALCULO_SOMA else "MÉDIA"), FB, 6.5, larg=y8 - y11 - 4)
     _rot(c, xs_falt + W_FALTAS / 2, (y8 + y11) / 2, "FALTAS", FB, 6.5, larg=y8 - y11 - 4)
 
     # --- linhas dos alunos ---
@@ -317,7 +338,7 @@ def _frente(c, cab, grupo_ini, bloco, ultimo_bloco, alunos, chamadas, avals, not
             na = notas.get(mat, {})
             for k, av in enumerate(avals[:N_AVAL]):
                 _txt(c, xs_aval + k * W_AVAL + W_AVAL / 2, y_txt, _fmt_nota(valor_da_avaliacao(na, av)), FN, 6.8, alinh="c", larg=W_AVAL - 2)
-            m = calcular_situacao(na)["media"]
+            m = calcular_situacao(na, calculo)["media"]
             if m is not None:
                 _txt(c, xs_media + W_MEDIA / 2, y_txt, f"{m:.2f}".replace(".", ","), FB, 7, alinh="c")
             faltas = AULAS_POR_DIA * sum(1 for d in datas_total if ch.get(d) is False)
@@ -356,7 +377,7 @@ def _quebrar(txt, larg, fonte=FN, tam=6.4):
 N_LINHAS_VERSO = 36   # linhas por coluna; o verso tem 2 colunas
 
 
-def _verso_pagina(c, professor, trecho, n_dias, continuacao):
+def _verso_pagina(c, professor, trecho, n_dias, continuacao, calculo=CALCULO_MEDIA):
     """Uma folha do verso. `trecho` = [(data, texto_da_linha, primeira_linha_da_entrada)]."""
     k = 72 / 70.0      # medidas tiradas do modelo (px a 70 dpi -> pt)
     X = lambda px: px * k
@@ -402,10 +423,16 @@ def _verso_pagina(c, professor, trecho, n_dias, continuacao):
     _ret(c, xR0, yT, xR1 - xR0, yT - yB, 0.9)
     _txt(c, xR0 + 3, yT - 9, "OBSERVAÇÕES:", FB, 7)
     # legenda de regras (no campo de observações)
-    leg = [f"Média mínima para aprovação: {MEDIA_APROVACAO}.",
-           "REC = recuperação: a média passa a ser a nota da recuperação.",
-           f"Cada dia de aula = {AULAS_POR_DIA} horas-aula; as faltas (F)",
-           "são contadas em horas-aula."]
+    if calculo == CALCULO_SOMA:
+        leg = [f"Nota por soma de pontos (valor de cada avaliação entre parênteses).",
+               f"Total mínimo para aprovação: {MEDIA_APROVACAO}.",
+               "REC = recuperação: o total passa a ser a nota da recuperação."]
+    else:
+        leg = [f"Média mínima para aprovação: {MEDIA_APROVACAO}.",
+               "REC = recuperação: a média passa a ser a nota da recuperação."]
+    leg += [
+            f"Cada dia de aula = {AULAS_POR_DIA} horas-aula; as faltas (F)",
+            "são contadas em horas-aula."]
     for i, ln in enumerate(leg):
         _txt(c, xR0 + 5, yT - 22 - i * 8, ln, "Helvetica-Oblique", 5.8, colors.HexColor("#444444"))
     y_res = Y(315)
@@ -429,7 +456,7 @@ def _verso_pagina(c, professor, trecho, n_dias, continuacao):
     c.showPage()
 
 
-def _verso(c, professor, datas, conteudos, n_dias):
+def _verso(c, professor, datas, conteudos, n_dias, calculo=CALCULO_MEDIA):
     """Verso: quantas folhas forem necessárias para todo o conteúdo lecionado."""
     k = 72 / 70.0
     larg_txt = (281 - 45) * k - 6      # largura do campo de texto de cada coluna
@@ -443,11 +470,12 @@ def _verso(c, professor, datas, conteudos, n_dias):
     capacidade = 2 * N_LINHAS_VERSO
     folhas = [entradas[i:i + capacidade] for i in range(0, len(entradas), capacidade)] or [[]]
     for n, trecho in enumerate(folhas):
-        _verso_pagina(c, professor, trecho, n_dias, continuacao=n > 0)
+        _verso_pagina(c, professor, trecho, n_dias, continuacao=n > 0, calculo=calculo)
 
 
 def gerar_diario_pdf(instituicao, curso, materia, professor, turma, ano,
-                     alunos, datas, chamadas, avals, notas, conteudos, logo_bytes=None):
+                     alunos, datas, chamadas, avals, notas, conteudos, logo_bytes=None,
+                     calculo=CALCULO_MEDIA, pesos=None):
     """Retorna um BytesIO com o PDF: folhas da frente (LINHAS_POR_FOLHA alunos por folha)
     e, no fim, o verso."""
     buf = BytesIO()
@@ -459,8 +487,8 @@ def gerar_diario_pdf(instituicao, curso, materia, professor, turma, ano,
     for g in range(n_grupos):
         for b, bloco in enumerate(blocos):
             _frente(c, cab, g * LINHAS_POR_FOLHA, bloco, b == len(blocos) - 1, alunos, chamadas, avals,
-                    notas, datas, continuacao=(g > 0 or b > 0))
-    _verso(c, professor, datas, conteudos, len(datas))
+                    notas, datas, continuacao=(g > 0 or b > 0), calculo=calculo, pesos=pesos)
+    _verso(c, professor, datas, conteudos, len(datas), calculo)
     c.save()
     buf.seek(0)
     return buf
