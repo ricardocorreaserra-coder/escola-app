@@ -487,6 +487,7 @@ tr.group-row td {
 .ch-chip{border:1px solid #cbd5e1;background:#fff;color:#334155;border-radius:999px;padding:.25rem .7rem;font-size:.85rem;cursor:pointer;font-family:inherit;line-height:1.3}
 .ch-chip:hover{background:#f1f5f9}
 .ch-chip.ativa{background:#0f766e;border-color:#0f766e;color:#fff}
+.selo-temp { display:inline-block; font-size:10px; font-weight:600; color:#7c3aed; background:#f3e8ff; border:1px solid #e9d5ff; border-radius:999px; padding:1px 7px; margin-left:6px; vertical-align:middle; }
 </style>
 </head>
 <body>
@@ -510,11 +511,11 @@ tr.group-row td {
     <button class="tab" data-papeis="admin,secretaria" onclick="showTab('assoc',this)">Associar</button>
     <button class="tab" data-papeis="admin,professor" onclick="showTab('conteudo',this)">Conteúdo</button>
     <button class="tab" data-papeis="admin,professor" onclick="showTab('chamada',this)">Chamada</button>
-    <button class="tab" data-papeis="admin,professor" onclick="showTab('notas',this)">Notas</button>
+    <button class="tab" data-papeis="admin,secretaria,professor" onclick="showTab('notas',this)">Notas</button>
     <button class="tab" data-papeis="admin,secretaria,professor" onclick="showTab('boletim',this)">Boletim</button>
     <button class="tab" data-papeis="admin,secretaria,professor" onclick="showTab('diario',this)">Diário</button>
     <button class="tab" data-papeis="admin" onclick="showTab('usuarios',this)">Usuários</button>
-    <button class="tab" data-papeis="admin" onclick="showTab('backup',this)">Backup</button>
+    <button class="tab" data-papeis="admin,secretaria" onclick="showTab('backup',this)">Backup</button>
   </div>
 </div>
 
@@ -529,12 +530,17 @@ tr.group-row td {
           <input id="a-nome" placeholder="Nome completo do aluno">
         </div>
         <div class="form-group">
-          <select id="a-turma">
+          <select id="a-turma" onchange="renderMateriasTemp()">
             <option value="">Sem turma</option>
           </select>
         </div>
         <button class="btn btn-primary" onclick="addAluno()"><i class="ti ti-plus"></i> Cadastrar</button>
       </div>
+      <div class="check-row" style="margin-top:10px">
+        <input type="checkbox" id="a-temp" onchange="renderMateriasTemp()">
+        <label for="a-temp">Aluno temporário: só repõe matérias específicas e não entra nas chamadas das outras</label>
+      </div>
+      <div id="a-temp-box" style="display:none; margin-top:8px"></div>
       <div class="msg" id="a-msg"></div>
     </div>
     <div class="card">
@@ -669,9 +675,28 @@ tr.group-row td {
         <div class="form-group">
           <input id="m-nome" placeholder="Nome da matéria">
         </div>
+        <div class="form-group">
+          <select id="m-curso">
+            <option value="">Sem curso</option>
+          </select>
+        </div>
         <button class="btn btn-primary" onclick="addMateria()"><i class="ti ti-plus"></i> Cadastrar</button>
       </div>
       <div class="msg" id="m-msg"></div>
+    </div>
+    <div class="card">
+      <h3>Cursos</h3>
+      <p style="font-size:13px; color:#64748b; margin-bottom:14px">
+        Agrupe as matérias por curso (por exemplo, Radiologia, Enfermagem). Matérias de mesmo nome podem existir em cursos diferentes: a segunda recebe o curso entre parênteses, como "Anatomia (Enfermagem)".
+      </p>
+      <div class="form-row">
+        <div class="form-group">
+          <input id="c-nome" placeholder="Nome do curso">
+        </div>
+        <button class="btn btn-primary" onclick="addCurso()"><i class="ti ti-plus"></i> Cadastrar curso</button>
+      </div>
+      <div id="c-lista" style="margin-top:12px"></div>
+      <div class="msg" id="c-msg"></div>
     </div>
     <div class="card">
       <h3>Matérias cadastradas</h3>
@@ -680,12 +705,13 @@ tr.group-row td {
           <thead>
             <tr>
               <th>Matéria</th>
+              <th style="width: 190px;">Curso</th>
               <th>Professor(es)</th>
               <th style="width: 110px;" class="text-center">Ações</th>
             </tr>
           </thead>
           <tbody>
-            <tr><td colspan="3" style="color:#94a3b8" class="text-center">Nenhuma matéria cadastrada.</td></tr>
+            <tr><td colspan="4" style="color:#94a3b8" class="text-center">Nenhuma matéria cadastrada.</td></tr>
           </tbody>
         </table>
       </div>
@@ -894,6 +920,7 @@ tr.group-row td {
   <!-- SEÇÃO: NOTAS -->
   <div id="sec-notas" class="section">
     <h2 class="section-title">Notas</h2>
+    <p data-papeis="secretaria" style="font-size:13px; color:#64748b; margin-bottom:12px">Consulta das notas lançadas pelos professores. Aqui você só visualiza; o lançamento é feito pelo professor.</p>
     <div class="card">
       <div class="form-row">
         <div class="form-group">
@@ -902,11 +929,11 @@ tr.group-row td {
             <option value="">Selecione a matéria</option>
           </select>
         </div>
-        <div class="form-group">
+        <div class="form-group" data-papeis="admin,professor">
           <label for="nt-aval">Nova avaliação</label>
           <input id="nt-aval" placeholder="Atividade 3">
         </div>
-        <div style="flex: 0 0 auto;">
+        <div style="flex: 0 0 auto;" data-papeis="admin,professor">
           <button class="btn btn-blue" onclick="addAvaliacao()"><i class="ti ti-plus"></i> Adicionar</button>
         </div>
       </div>
@@ -956,12 +983,12 @@ tr.group-row td {
       </p>
       <div class="form-row">
         <div class="form-group">
-          <select id="dr-turma">
+          <select id="dr-turma" onchange="filtrarMateriasDiario()">
             <option value="">Selecione a turma</option>
           </select>
         </div>
         <div class="form-group">
-          <select id="dr-materia">
+          <select id="dr-materia" onchange="aoEscolherMateriaDiario()">
             <option value="">Selecione a matéria</option>
           </select>
         </div>
@@ -971,7 +998,7 @@ tr.group-row td {
           <input id="dr-instituicao" placeholder="Instituição (opcional)">
         </div>
         <div class="form-group">
-          <input id="dr-curso" placeholder="Curso (opcional)">
+          <input id="dr-curso" placeholder="Curso (opcional)" oninput="this.dataset.auto='0'">
         </div>
       </div>
       <button class="btn btn-blue" onclick="baixarDiarioPDF()"><i class="ti ti-file-type-pdf"></i> Baixar Diário (PDF)</button>
@@ -1035,7 +1062,7 @@ tr.group-row td {
     <div class="card">
       <h3>Exportar backup</h3>
       <p style="font-size:13px; color:#64748b; margin-bottom:14px">
-        Gera um arquivo (.json) com todos os dados do sistema: alunos, turmas, matérias, chamadas, notas, conteúdos lecionados e logotipo. Guarde esse arquivo em local seguro — ele também contém as credenciais de acesso (de forma protegida).
+        Gera um arquivo (.json) com todos os dados do sistema: alunos, turmas, matérias, chamadas, notas, conteúdos lecionados e logotipo. Guarde esse arquivo em local seguro<span data-papeis="admin"> — ele também contém as credenciais de acesso (de forma protegida)</span><span data-papeis="secretaria"> — ele não inclui os logins dos usuários</span>.
       </p>
       <button class="btn btn-primary" onclick="baixarBackup()"><i class="ti ti-download"></i> Baixar backup (.json)</button>
     </div>
@@ -1054,7 +1081,7 @@ tr.group-row td {
     <div class="card">
       <h3>Restaurar backup</h3>
       <p style="font-size:13px; color:#ef4444; margin-bottom:14px">
-        <strong>Atenção:</strong> restaurar um backup substitui TODOS os dados atuais (alunos, turmas, notas, chamadas etc.) pelo que estiver salvo no arquivo. Essa ação não pode ser desfeita.
+        <strong>Atenção:</strong> restaurar um backup substitui TODOS os dados atuais (alunos, turmas, notas, chamadas etc.) pelo que estiver salvo no arquivo. Essa ação não pode ser desfeita.<span data-papeis="secretaria"> Os usuários e as senhas do sistema não são alterados.</span>
       </p>
       <div class="form-row">
         <div class="form-group">
@@ -1075,6 +1102,10 @@ tr.group-row td {
     <select id="edit-turma" style="margin-top:10px">
       <option value="">Sem turma</option>
     </select>
+    <div class="check-row" style="margin-top:10px">
+      <input type="checkbox" id="edit-temp">
+      <label for="edit-temp">Aluno temporário (só repõe matérias específicas)</label>
+    </div>
     <div class="msg" id="edit-msg"></div>
     <div class="modal-actions" style="margin-top:10px">
       <button class="btn" style="background:#f1f5f9; color:#475569" onclick="fecharModal()">Cancelar</button>
@@ -1130,6 +1161,7 @@ async function refresh(){
   renderTurmas();
   renderProfessores();
   renderMaterias();
+  renderCursos();
   renderAtribuicoes();
   renderAssoc();
   renderConteudos();
@@ -1223,11 +1255,11 @@ function agruparPorTurma(rows,onGroup,onItem){
 function linhaAluno(mat,a){
   return `
     <tr>
-      <td class="font-medium">${a.nome}</td>
+      <td class="font-medium">${a.nome}${seloTemp(a)}</td>
       <td>${a.turma?`<span class="badge">${a.turma}</span>`:'—'}</td>
       <td>${(a.materias||[]).map(m=>`<span class="badge">${m}</span>`).join('')||'—'}</td>
       <td class="text-center" style="display:flex; justify-content:center; gap:6px">
-        <button class="btn-icon btn-edit" title="Editar aluno" data-id="${mat}" data-nome="${a.nome}" data-turma="${a.turma||''}" onclick="abrirModal(this.dataset.id,this.dataset.nome,this.dataset.turma)"><i class="ti ti-pencil"></i></button>
+        <button class="btn-icon btn-edit" title="Editar aluno" data-id="${mat}" data-nome="${a.nome}" data-turma="${a.turma||''}" data-temp="${a.temporario?1:0}" onclick="abrirModal(this.dataset.id,this.dataset.nome,this.dataset.turma,this.dataset.temp==='1')"><i class="ti ti-pencil"></i></button>
         <button class="btn-icon btn-delete" onclick="delAluno('${mat}')"><i class="ti ti-trash"></i></button>
       </td>
     </tr>`;
@@ -1346,19 +1378,96 @@ function renderMaterias(){
   const tb=document.querySelector('#t-materias tbody');
   const rows=Object.entries(dados.materias);
   if(!rows.length){
-    tb.innerHTML='<tr><td colspan="3" style="color:#94a3b8" class="text-center">Nenhuma matéria cadastrada.</td></tr>';
+    tb.innerHTML='<tr><td colspan="4" style="color:#94a3b8" class="text-center">Nenhuma matéria cadastrada.</td></tr>';
     return;
   }
-  tb.innerHTML=rows.map(([nome,m])=>`
+  const pt=(a,b)=>a.localeCompare(b,'pt-BR');
+  const cursos=Object.keys(dados.cursos||{}).sort(pt);
+  const opcoes=(sel)=>'<option value="">Sem curso</option>'+cursos.map(c=>`<option value="${c}" ${c===sel?'selected':''}>${c}</option>`).join('');
+  const grupos={};
+  rows.forEach(([nome,m])=>{ (grupos[m.curso||'']=grupos[m.curso||'']||[]).push(nome); });
+  const ordem=[...new Set([...cursos.filter(c=>grupos[c]),...Object.keys(grupos).filter(c=>c).sort(pt)])];
+  if(grupos['']) ordem.push('');
+  const agrupar=cursos.length>0;
+  let html='';
+  ordem.forEach(c=>{
+    if(agrupar) html+=`<tr class="group-row"><td colspan="4">${c||'Sem curso'} (${grupos[c].length})</td></tr>`;
+    grupos[c].sort(pt).forEach(nome=>{
+      html+=`
     <tr>
       <td class="font-medium">${nome}</td>
+      <td><select data-m="${nome}" onchange="trocarCursoMateria(this)" style="height:34px; min-width:150px">${opcoes(c)}</select></td>
       <td>${professoresDaMateria(nome)}</td>
       <td class="text-center">
         <button class="btn-icon btn-edit" title="Renomear matéria" data-m="${nome}" onclick="renomearMateria(this.dataset.m)"><i class="ti ti-pencil"></i></button>
         <button class="btn-icon btn-delete" title="Excluir matéria" data-m="${nome}" onclick="delMateria(this.dataset.m)"><i class="ti ti-trash"></i></button>
       </td>
-    </tr>
-  `).join('');
+    </tr>`;
+    });
+  });
+  tb.innerHTML=html;
+}
+
+async function trocarCursoMateria(sel){
+  const materia=sel.dataset.m, curso=sel.value;
+  const msg=document.getElementById('m-lista-msg');
+  const r=await api('/api/materias/'+encodeURIComponent(materia)+'/curso','POST',{curso});
+  if(r.ok){
+    await refresh();
+    msg.style.color='#10b981';
+    msg.textContent=curso?`✓ Matéria "${materia}" movida para o curso "${textoDe(curso)}".`:`✓ Matéria "${materia}" ficou sem curso.`;
+  }else{
+    msg.style.color='#ef4444';
+    msg.textContent=r.erro||'Não foi possível mudar o curso.';
+    await refresh();
+  }
+}
+
+function renderCursos(){
+  const box=document.getElementById('c-lista');
+  if(!box) return;
+  const cursos=Object.keys(dados.cursos||{}).sort((a,b)=>a.localeCompare(b,'pt-BR'));
+  if(!cursos.length){ box.innerHTML='<span style="font-size:13px; color:#94a3b8">Nenhum curso cadastrado.</span>'; return; }
+  box.innerHTML=cursos.map(c=>{
+    const n=Object.values(dados.materias||{}).filter(m=>m.curso===c).length;
+    return `<span class="badge" style="margin:0 6px 6px 0; display:inline-flex; align-items:center; gap:6px">${c} · ${n} matéria(s)
+      <button class="btn-icon btn-delete" title="Excluir curso" data-c="${c}" onclick="delCurso(this.dataset.c)" style="padding:0 2px"><i class="ti ti-x"></i></button></span>`;
+  }).join('');
+}
+
+async function addCurso(){
+  const nome=document.getElementById('c-nome').value.trim();
+  const msg=document.getElementById('c-msg');
+  const r=await api('/api/cursos','POST',{nome});
+  if(r.ok){
+    msg.style.color='#10b981';
+    msg.textContent='Curso cadastrado!';
+    document.getElementById('c-nome').value='';
+    refresh();
+  }else{
+    msg.style.color='#ef4444';
+    msg.textContent=r.erro;
+  }
+}
+
+async function delCurso(nome){   // nome: valor sem escape (veio de data-c)
+  if(!confirm(`Excluir o curso "${nome}"? As matérias dele continuam cadastradas, mas ficam sem curso.`)) return;
+  const msg=document.getElementById('c-msg');
+  const r=await api('/api/cursos/'+encodeURIComponent(nome),'DELETE');
+  if(r.ok){ msg.textContent=''; refresh(); }
+  else{ msg.style.color='#ef4444'; msg.textContent=r.erro||'Não foi possível excluir o curso.'; }
+}
+
+function opcoesMaterias(nomes){   // <option>s; agrupadas por curso quando alguma matéria tem curso
+  const pt=(a,b)=>a.localeCompare(b,'pt-BR');
+  const ord=[...nomes].sort(pt);
+  const curso=n=>(dados.materias[n]||{}).curso||'';
+  if(!ord.some(n=>curso(n))) return ord.map(m=>`<option value="${m}">${m}</option>`).join('');
+  const grupos={};
+  ord.forEach(n=>{ (grupos[curso(n)]=grupos[curso(n)]||[]).push(n); });
+  const chaves=Object.keys(grupos).filter(c=>c).sort(pt);
+  if(grupos['']) chaves.push('');
+  return chaves.map(c=>`<optgroup label="${c||'Sem curso'}">`+grupos[c].map(m=>`<option value="${m}">${m}</option>`).join('')+'</optgroup>').join('');
 }
 
 function renderAssoc(){
@@ -1403,16 +1512,28 @@ function populateSelects(){
     s.innerHTML='<option value="">Selecione o aluno</option>'+opcoesAlunosAgrupadas(lista);
     s.value=v;
   });
-  ['as-mat','ch-mat','nt-mat','dr-materia','cl-mat'].forEach(id=>{
+  ['as-mat','ch-mat','nt-mat','cl-mat'].forEach(id=>{
     const s=document.getElementById(id);
     const v=s.value;
-    s.innerHTML='<option value="">Selecione a matéria</option>'+mats.map(m=>`<option value="${m}">${m}</option>`).join('');
+    s.innerHTML='<option value="">Selecione a matéria</option>'+opcoesMaterias(mats);
     s.value=v;
   });
+  const mc=document.getElementById('m-curso');
+  if(mc){
+    const vc=mc.value;
+    mc.innerHTML='<option value="">Sem curso</option>'+Object.keys(dados.cursos||{}).sort((a,b)=>a.localeCompare(b,'pt-BR')).map(c=>`<option value="${c}">${c}</option>`).join('');
+    mc.value=vc;
+  }
   const s=document.getElementById('a-turma');
   const v1=s.value;
   s.innerHTML='<option value="">Sem turma</option>'+turmas.map(t=>`<option value="${t}">${t}</option>`).join('');
   s.value=v1;
+  const et=document.getElementById('edit-turma');   // janela "Editar aluno": sem isto ela só tinha "Sem turma" e apagava a turma ao salvar
+  if(et){
+    const ve=et.value;
+    et.innerHTML='<option value="">Sem turma</option>'+turmas.map(t=>`<option value="${t}">${t}</option>`).join('');
+    et.value=ve;
+  }
 
   const fs=document.getElementById('f-turma');
   const v2=fs.value;
@@ -1439,13 +1560,18 @@ function populateSelects(){
 
   preencherSelect('at-prof','Selecione o professor',Object.keys(dados.professores||{}).sort((a,b)=>a.localeCompare(b,'pt-BR')));
   preencherSelect('at-turma','Selecione a turma',turmas);
-  preencherSelect('at-mat','Selecione a matéria',mats);
+  const sm=document.getElementById('at-mat');
+  const vm=sm.value;
+  sm.innerHTML='<option value="">Selecione a matéria</option>'+opcoesMaterias(mats);
+  sm.value=vm;
+  filtrarMateriasDiario();
 }
 
-function abrirModal(id,nome,turma){
+function abrirModal(id,nome,turma,temporario){
   editandoId=id;
   document.getElementById('edit-nome').value=nome;
   document.getElementById('edit-turma').value=turma||'';
+  document.getElementById('edit-temp').checked=!!temporario;
   document.getElementById('edit-msg').textContent='';
   document.getElementById('modal-editar').style.display='flex';
 }
@@ -1506,7 +1632,8 @@ async function salvarEdicao(){
     document.getElementById('edit-msg').textContent='Nome não pode ser vazio.';
     return;
   }
-  const r=await api('/api/alunos/'+encodeURIComponent(editandoId),'PUT',{nome,turma});
+  const temporario=document.getElementById('edit-temp').checked;
+  const r=await api('/api/alunos/'+encodeURIComponent(editandoId),'PUT',{nome,turma,temporario});
   if(r.ok){
     fecharModal();
     if(r.materias_associadas&&r.materias_associadas.length){
@@ -1526,16 +1653,62 @@ function textoMateriasAssociadas(r){
   return m.length?` Associado também às matérias da turma: ${m.join(', ')}.`:'';
 }
 
+function seloTemp(a){
+  return a&&a.temporario?' <span class="selo-temp" title="Só repõe matérias específicas">temporário</span>':'';
+}
+
+function materiasAtribuidasDaTurma(turmaCru){   // turmaCru: valor do <select> (sem escape)
+  const t=chaveDe(turmaCru);
+  return [...new Set((dados.atribuicoes||[]).filter(a=>a.turma===t&&a.materia in (dados.materias||{})).map(a=>a.materia))]
+    .sort((a,b)=>a.localeCompare(b,'pt-BR'));
+}
+
+function renderMateriasTemp(){
+  const box=document.getElementById('a-temp-box');
+  if(!box) return;
+  if(!document.getElementById('a-temp').checked){ box.style.display='none'; box.innerHTML=''; return; }
+  box.style.display='';
+  const turma=document.getElementById('a-turma').value;
+  if(!turma){
+    box.innerHTML='<span style="font-size:13px; color:#b45309">Escolha acima a turma em que o aluno vai repor a matéria.</span>';
+    return;
+  }
+  const lista=materiasAtribuidasDaTurma(turma);
+  if(!lista.length){
+    box.innerHTML='<span style="font-size:13px; color:#b45309">Esta turma ainda não tem matérias atribuídas a professores (aba Atribuições).</span>';
+    return;
+  }
+  const marcadas=new Set([...box.querySelectorAll('input:checked')].map(i=>i.value));
+  box.innerHTML='<div style="font-size:13px; color:#64748b; margin-bottom:6px">Matérias que ele vai cursar:</div>'
+    +lista.map((m,i)=>`<div class="check-row"><input type="checkbox" id="a-tm-${i}" value="${m}" ${marcadas.has(m)?'checked':''}><label for="a-tm-${i}">${m}</label></div>`).join('');
+}
+
 async function addAluno(){
   const nome=document.getElementById('a-nome').value.trim();
   const turma=document.getElementById('a-turma').value;
-  const r=await api('/api/alunos','POST',{nome,turma});
+  const temporario=document.getElementById('a-temp').checked;
+  const materias=temporario?[...document.querySelectorAll('#a-temp-box input:checked')].map(i=>i.value):[];
   const msg=document.getElementById('a-msg');
+  if(temporario&&!turma){
+    msg.style.color='#ef4444';
+    msg.textContent='Aluno temporário precisa de uma turma: aquela em que vai repor a matéria.';
+    return;
+  }
+  if(temporario&&!materias.length){
+    msg.style.color='#ef4444';
+    msg.textContent='Marque ao menos uma matéria para o aluno temporário.';
+    return;
+  }
+  const r=await api('/api/alunos','POST',{nome,turma,temporario,materias});
   if(r.ok){
     msg.style.color='#10b981';
-    msg.textContent='Aluno cadastrado com sucesso!'+textoMateriasAssociadas(r);
+    msg.textContent=temporario
+      ?`Aluno temporário cadastrado, só nas matérias escolhidas (${materias.length}).`
+      :'Aluno cadastrado com sucesso!'+textoMateriasAssociadas(r);
     document.getElementById('a-nome').value='';
     document.getElementById('a-turma').value='';
+    document.getElementById('a-temp').checked=false;
+    renderMateriasTemp();
     refresh();
   }else{
     msg.style.color='#ef4444';
@@ -1643,11 +1816,13 @@ async function associarTurma(){
 
 async function addMateria(){
   const nome=document.getElementById('m-nome').value.trim();
-  const r=await api('/api/materias','POST',{nome});
+  const curso=document.getElementById('m-curso').value;
+  const r=await api('/api/materias','POST',{nome,curso});
   const msg=document.getElementById('m-msg');
   if(r.ok){
     msg.style.color='#10b981';
-    msg.textContent='Matéria cadastrada com sucesso!';
+    const gravado=textoDe(r.nome||nome);
+    msg.textContent='Matéria cadastrada com sucesso!'+(gravado!==nome?` Salva como "${gravado}".`:'');
     document.getElementById('m-nome').value='';
     refresh();
   }else{
@@ -1706,7 +1881,7 @@ function textoDe(v){   // desfaz o escape de um nome guardado (D&#x27;Ávila -> 
 function avisoAlunosForaDaMateria(materia){   // materia: forma guardada
   if(!materia||dados.eu?.papel!=='admin') return '';
   const turmas=new Set((dados.atribuicoes||[]).filter(a=>a.materia===materia).map(a=>a.turma));
-  const fora=alunosOrdenados().filter(([,a])=>a.turma&&turmas.has(a.turma)&&!(a.materias||[]).includes(materia)).map(([,a])=>a.nome);
+  const fora=alunosOrdenados().filter(([,a])=>a.turma&&turmas.has(a.turma)&&!a.temporario&&!(a.materias||[]).includes(materia)).map(([,a])=>a.nome);
   if(!fora.length) return '';
   const lista=fora.slice(0,8).join(', ')+(fora.length>8?` e mais ${fora.length-8}`:'');
   return `<div class="regra-notas" style="color:#b45309; background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:8px 12px"><strong>${fora.length} aluno(s) das turmas desta matéria não estão associados a ela</strong> e por isso não aparecem aqui: ${lista}. Associe-os na aba <strong>Associar</strong> ou use o botão “Associar alunos às matérias” (ícone de atualizar) na aba <strong>Turmas</strong>.</div>`;
@@ -1956,7 +2131,7 @@ function loadChamada(){
       html+=`
     <div class="check-row">
       <input type="checkbox" id="ch-${m}" ${marcado?'checked':''}>
-      <label for="ch-${m}">${a.nome}</label>
+      <label for="ch-${m}">${a.nome}${seloTemp(a)}</label>
     </div>`;
     }
   );
@@ -2096,6 +2271,10 @@ async function salvarChamada(){
   }
 }
 
+function notasSoLeitura(){ return (dados.eu||{}).papel==='secretaria'; }
+
+function fmtNota(v){ return String(Number(v)).replace('.',','); }
+
 function loadNotas(){
   const mat=chaveDe(document.getElementById('nt-mat').value);
   const div=document.getElementById('nt-lista');
@@ -2103,7 +2282,7 @@ function loadNotas(){
   msg.textContent='';
   
   if(!mat){
-    div.innerHTML='<div style="padding: 1rem; text-align: center; color: #64748b;">Selecione uma matéria para lançar notas.</div>';
+    div.innerHTML='<div style="padding: 1rem; text-align: center; color: #64748b;">Selecione uma matéria para '+(notasSoLeitura()?'consultar':'lançar')+' notas.</div>';
     return;
   }
   
@@ -2122,6 +2301,10 @@ function loadNotas(){
   
   currentEvaluations=[...avalsSet].sort();
   if(currentEvaluations.length===0){
+    if(notasSoLeitura()){
+      div.innerHTML=avisoAlunosForaDaMateria(mat)+'<div style="padding: 1rem; text-align: center; color: #64748b;">Ainda não há notas lançadas nesta matéria.</div>';
+      return;
+    }
     currentEvaluations=['P1','P2'];
   }
 
@@ -2137,6 +2320,7 @@ function _celulaSituacao(sit){
 function renderNotasTable(alunos,mat){
   const div=document.getElementById('nt-lista');
   const R=regrasNotas();
+  const SL=notasSoLeitura();
   
   let html=avisoAlunosForaDaMateria(mat);
   if(dados.conversao_notas?.pendente){
@@ -2157,11 +2341,13 @@ function renderNotasTable(alunos,mat){
       const notasAluno=dados.materias[mat]?.notas?.[m]||{};
       const sit=situacaoNotas(notasAluno);
 
-      html+=`<tr><td class="font-medium" style="color: #334155;">${a.nome}</td>`;
+      html+=`<tr><td class="font-medium" style="color: #334155;">${a.nome}${seloTemp(a)}</td>`;
 
       currentEvaluations.forEach(av=>{
         const val=notasAluno[av]!==undefined?notasAluno[av]:'';
-        html+=`<td class="text-center"><input class="nota-grid-input" type="number" min="0" max="${R.nota_maxima}" step="0.1" value="${val}" data-student="${m}" data-eval="${av}" oninput="recalcStudentAverage('${m}')"></td>`;
+        html+=SL
+          ?`<td class="text-center">${val===''?'—':fmtNota(val)}</td>`
+          :`<td class="text-center"><input class="nota-grid-input" type="number" min="0" max="${R.nota_maxima}" step="0.1" value="${val}" data-student="${m}" data-eval="${av}" oninput="recalcStudentAverage('${m}')"></td>`;
       });
 
       const mediaAv=sit.mediaAvaliacoes;
@@ -2173,14 +2359,16 @@ function renderNotasTable(alunos,mat){
       const recVal=Object.entries(notasAluno).find(([k])=>ehRecuperacao(k));
       const recTxt=recVal?recVal[1]:'';
       const podeRec=mediaAv!==null&&mediaAv<R.media_aprovacao;
-      html+=`<td class="text-center"><input class="nota-grid-input" type="number" min="0" max="${R.nota_maxima}" step="0.1" value="${recTxt}" data-student="${m}" data-eval="${R.recuperacao}" oninput="recalcStudentAverage('${m}')" ${podeRec?'':'disabled'}></td>`;
+      html+=SL
+        ?`<td class="text-center">${recTxt===''?'—':fmtNota(recTxt)}</td>`
+        :`<td class="text-center"><input class="nota-grid-input" type="number" min="0" max="${R.nota_maxima}" step="0.1" value="${recTxt}" data-student="${m}" data-eval="${R.recuperacao}" oninput="recalcStudentAverage('${m}')" ${podeRec?'':'disabled'}></td>`;
 
       html+=`<td class="text-center" id="sit-${m}">${_celulaSituacao(sit)}</td></tr>`;
     }
   );
   
   html+='</tbody></table></div>';
-  html+=`<div class="table-footer" style="align-items:center; gap:14px"><span class="msg" id="nt-msg-rodape" style="margin:0"></span><button class="btn-save-notas" onclick="salvarNotas()">Salvar Notas</button></div>`;
+  if(!SL) html+=`<div class="table-footer" style="align-items:center; gap:14px"><span class="msg" id="nt-msg-rodape" style="margin:0"></span><button class="btn-save-notas" onclick="salvarNotas()">Salvar Notas</button></div>`;
   
   div.innerHTML=html;
 }
@@ -2371,6 +2559,47 @@ document.getElementById('ch-data').value=new Date().toISOString().split('T')[0];
 document.getElementById('cl-data').value=new Date().toISOString().split('T')[0];
 document.getElementById('modal-editar').addEventListener('click',function(e){if(e.target===this)fecharModal();});
 document.getElementById('modal-senha').addEventListener('click',function(e){if(e.target===this)fecharModalSenha();});
+
+function materiasDaTurma(turmaCru){   // turmaCru: valor do <select> (sem escape); devolve chaves guardadas
+  const t=chaveDe(turmaCru);
+  const s=new Set();
+  (dados.atribuicoes||[]).forEach(a=>{ if(a.turma===t) s.add(a.materia); });
+  Object.values(dados.alunos||{}).forEach(a=>{ if(a.turma===t) (a.materias||[]).forEach(m=>s.add(m)); });
+  return [...s].filter(m=>m in (dados.materias||{}));
+}
+
+function filtrarMateriasDiario(){
+  const selT=document.getElementById('dr-turma'), sel=document.getElementById('dr-materia');
+  if(!selT||!sel) return;
+  const atual=chaveDe(sel.value);
+  if(!selT.value){
+    sel.innerHTML='<option value="">Selecione primeiro a turma</option>';
+    sel.disabled=true;
+    aoEscolherMateriaDiario();
+    return;
+  }
+  const lista=materiasDaTurma(selT.value);
+  if(!lista.length){
+    sel.innerHTML='<option value="">Nenhuma matéria nesta turma</option>';
+    sel.disabled=true;
+  }else{
+    sel.disabled=false;
+    sel.innerHTML='<option value="">Selecione a matéria</option>'+opcoesMaterias(lista);
+    _selecionarPorChave(sel,atual);
+  }
+  aoEscolherMateriaDiario();
+}
+
+function aoEscolherMateriaDiario(){
+  const sel=document.getElementById('dr-materia'), cr=document.getElementById('dr-curso');
+  if(!sel||!cr) return;
+  // preenche o curso com o da matéria, a menos que a pessoa já tenha digitado outro
+  if(cr.value===''||cr.dataset.auto==='1'){
+    const m=dados.materias[chaveDe(sel.value)];
+    cr.value=m&&m.curso?textoDe(m.curso):'';
+    cr.dataset.auto='1';
+  }
+}
 
 async function baixarDiarioPDF(){
   const turma=document.getElementById('dr-turma').value;
