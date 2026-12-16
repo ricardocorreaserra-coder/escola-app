@@ -116,8 +116,10 @@ W_NUM, W_NOME, W_DATA, W_NUM2, W_AVAL, W_MEDIA, W_FALTAS = 20, 178, 9.5, 12, 20,
 LARG = W_NUM + W_NOME + N_DATAS * W_DATA + W_NUM2 + N_AVAL * W_AVAL + W_MEDIA + W_FALTAS   # ~758
 U = N_DATAS * W_DATA / 33   # 'coluna do modelo': as caixas do cabeçalho mantêm a proporção do original
 X0 = (PW - LARG) / 2
-Y0 = PH - 56
-H_TIT, H7, H8, H9, H10, H11, H_LIN = 24, 15, 17.2, 18.8, 18, 16.5, 13.5
+# Faixa do topo: com logotipo ela cresce (o logotipo pode ter até LOGO_MAX_H x LOGO_MAX_W pt).
+LOGO_MAX_H, LOGO_MAX_W = 64.0, 270.0
+TOPO_SEM_LOGO, TOPO_COM_LOGO = 56, 92
+H_TIT, H7, H8, H9, H10, H11, H_LIN = 24, 15, 17.2, 18.8, 18, 16.5, 13
 
 MESES = ["JAN", "FEV", "MAR", "ABR", "MAI", "JUN", "JUL", "AGO", "SET", "OUT", "NOV", "DEZ"]
 
@@ -186,7 +188,7 @@ def _frente(c, cab, grupo_ini, bloco, ultimo_bloco, alunos, chamadas, avals, not
     xs_media = xs_aval + N_AVAL * W_AVAL
     xs_falt = xs_media + W_MEDIA
     x_fim = X0 + LARG
-    y_tit = Y0
+    y_tit = PH - (TOPO_COM_LOGO if logo else TOPO_SEM_LOGO)
     y7 = y_tit - H_TIT
     y8 = y7 - H7
     y9 = y8 - H8
@@ -200,9 +202,9 @@ def _frente(c, cab, grupo_ini, bloco, ultimo_bloco, alunos, chamadas, avals, not
         try:
             ir = ImageReader(BytesIO(logo))
             iw, ih = ir.getSize()
-            esc = min(42.0 / ih, 220.0 / iw)          # no máximo 42 pt de altura e 220 pt de largura
+            esc = min(LOGO_MAX_H / ih, LOGO_MAX_W / iw)
             lw, lh = iw * esc, ih * esc
-            c.drawImage(ir, PW / 2 - lw / 2, y_tit + 6 + (42 - lh) / 2, width=lw, height=lh, mask="auto")
+            c.drawImage(ir, PW / 2 - lw / 2, y_tit + 8 + (LOGO_MAX_H - lh) / 2, width=lw, height=lh, mask="auto")
         except Exception:
             pass                                       # logotipo ilegível: imprime sem ele
 
