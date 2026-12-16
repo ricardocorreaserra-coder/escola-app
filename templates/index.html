@@ -1110,6 +1110,15 @@ tr.group-row td {
       <input type="checkbox" id="edit-temp">
       <label for="edit-temp">Aluno temporário (só repõe matérias específicas)</label>
     </div>
+    <div style="margin-top:14px; padding-top:12px; border-top:1px solid #e2e8f0">
+      <div style="font-weight:600; font-size:13px">Reposição em outra turma</div>
+      <div style="font-size:12px; color:#64748b; margin:2px 0 8px">Para o aluno que repõe, em outra turma, matérias que a turma dele já teve. Ele continua na turma principal.</div>
+      <div id="edit-reps-lista"></div>
+      <select id="rep-turma" onchange="preencherMateriasReposicao()" style="margin-top:6px"></select>
+      <select id="rep-materia" style="margin-top:6px"></select>
+      <button class="btn" style="margin-top:8px; background:#f1f5f9; color:#475569" onclick="addReposicao()">+ Adicionar reposição</button>
+      <div class="msg" id="rep-msg"></div>
+    </div>
     <div class="msg" id="edit-msg"></div>
     <div class="modal-actions" style="margin-top:10px">
       <button class="btn" style="background:#f1f5f9; color:#475569" onclick="fecharModal()">Cancelar</button>
@@ -1247,10 +1256,22 @@ function turmaLabel(t){
 // Agrupa uma lista já ordenada de alunos por turma, chamando onGroup() ao iniciar
 // cada novo grupo e onItem() para cada aluno. Mantém a função de renderização
 // específica de cada tela (tabela, lista de checkboxes etc.) desacoplada do agrupamento.
-function agruparPorTurma(rows,onGroup,onItem){
+// Turma em que o aluno cursa a matéria: a da reposição, se ele repõe em outra turma; senão, a principal
+function turmaNaMateria(a,mat){
+  const r=(a.reposicoes||[]).find(x=>x.materia===mat);
+  return r?r.turma:(a.turma||'');
+}
+
+function agruparPorTurma(rows,onGroup,onItem,materia){
+  if(materia){   // reordena pela turma em que cada aluno cursa ESTA matéria
+    rows=rows.map((r,i)=>[r,i]).sort((x,y)=>{
+      const tx=turmaNaMateria(x[0][1],materia)||'\uffff', ty=turmaNaMateria(y[0][1],materia)||'\uffff';
+      return tx.localeCompare(ty,'pt-BR')||x[1]-y[1];
+    }).map(x=>x[0]);
+  }
   let turmaAtual=null;
   rows.forEach(([mat,a])=>{
-    const turmaAluno=a.turma||'';
+    const turmaAluno=materia?turmaNaMateria(a,materia):(a.turma||'');
     if(turmaAluno!==turmaAtual){
       turmaAtual=turmaAluno;
       onGroup(turmaLabel(turmaAluno));
@@ -1263,7 +1284,7 @@ function linhaAluno(mat,a){
   return `
     <tr>
       <td class="font-medium">${a.nome}${seloTemp(a)}</td>
-      <td>${a.turma?`<span class="badge">${a.turma}</span>`:'—'}</td>
+      <td>${a.turma?`<span class="badge">${a.turma}</span>`:'—'}${(a.reposicoes||[]).map(r=>`<div style="font-size:11px;color:#b45309;margin-top:4px">repõe ${r.materia} em ${r.turma}</div>`).join('')}</td>
       <td>${(a.materias||[]).map(m=>`<span class="badge">${m}</span>`).join('')||'—'}</td>
       <td class="text-center" style="display:flex; justify-content:center; gap:6px">
         <button class="btn-icon btn-edit" title="Editar aluno" data-id="${mat}" data-nome="${a.nome}" data-turma="${a.turma||''}" data-temp="${a.temporario?1:0}" onclick="abrirModal(this.dataset.id,this.dataset.nome,this.dataset.turma,this.dataset.temp==='1')"><i class="ti ti-pencil"></i></button>
@@ -1581,6 +1602,55 @@ function abrirModal(id,nome,turma,temporario){
   document.getElementById('edit-temp').checked=!!temporario;
   document.getElementById('edit-msg').textContent='';
   document.getElementById('modal-editar').style.display='flex';
+  renderReposicoesModal();
+}
+
+function renderReposicoesModal(){
+  if(!editandoId||!dados.alunos[editandoId]) return;
+  const a=dados.alunos[editandoId];
+  const lista=document.getElementById('edit-reps-lista');
+  lista.innerHTML=(a.reposicoes||[]).map(r=>`<div style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:4px"><span>${r.materia} — turma ${r.turma}</span><button class="btn-icon btn-delete" title="Remover reposição" data-turma="${r.turma}" data-materia="${r.materia}" onclick="delReposicao(this.dataset.turma,this.dataset.materia)"><i class="ti ti-trash"></i></button></div>`).join('')||'<div style="font-size:12px;color:#94a3b8;margin-bottom:4px">Nenhuma reposição.</div>';
+  const st=document.getElementById('rep-turma');
+  const v=st.value;
+  st.innerHTML='<option value="">Turma da reposição</option>'+Object.keys(dados.turmas||{}).sort((x,y)=>x.localeCompare(y,'pt-BR')).filter(t=>t!==a.turma).map(t=>`<option value="${t}">${t}</option>`).join('');
+  st.value=v;
+  preencherMateriasReposicao();
+}
+
+function preencherMateriasReposicao(){
+  const t=document.getElementById('rep-turma').value;
+  const sm=document.getElementById('rep-materia');
+  const a=dados.alunos[editandoId]||{};
+  const ja=new Set((a.reposicoes||[]).map(r=>r.materia));
+  const mats=t?materiasAtribuidasDaTurma(t).filter(m=>!ja.has(m)):[];
+  sm.innerHTML='<option value="">'+(t?'Matéria a repor':'Escolha a turma primeiro')+'</option>'+mats.map(m=>`<option value="${m}">${m}</option>`).join('');
+}
+
+async function addReposicao(){
+  const msg=document.getElementById('rep-msg');
+  const turma=document.getElementById('rep-turma').value;
+  const materia=document.getElementById('rep-materia').value;
+  if(!turma||!materia){ msg.style.color='#ef4444'; msg.textContent='Escolha a turma e a matéria da reposição.'; return; }
+  const r=await api('/api/alunos/'+encodeURIComponent(editandoId)+'/reposicoes','POST',{turma,materia});
+  if(r.ok){
+    msg.style.color='#10b981'; msg.textContent='Reposição adicionada.';
+    await refresh();
+    renderReposicoesModal();
+  }else{
+    msg.style.color='#ef4444'; msg.textContent=r.erro;
+  }
+}
+
+async function delReposicao(turma,materia){
+  const msg=document.getElementById('rep-msg');
+  const r=await api('/api/alunos/'+encodeURIComponent(editandoId)+'/reposicoes?turma='+encodeURIComponent(turma)+'&materia='+encodeURIComponent(materia),'DELETE');
+  if(r.ok){
+    msg.style.color='#10b981'; msg.textContent='Reposição removida.';
+    await refresh();
+    renderReposicoesModal();
+  }else{
+    msg.style.color='#ef4444'; msg.textContent=r.erro;
+  }
 }
 
 function fecharModal(){
@@ -1660,8 +1730,11 @@ function textoMateriasAssociadas(r){
   return m.length?` Associado também às matérias da turma: ${m.join(', ')}.`:'';
 }
 
-function seloTemp(a){
-  return a&&a.temporario?' <span class="selo-temp" title="Só repõe matérias específicas">temporário</span>':'';
+function seloTemp(a,mat){
+  let h=a&&a.temporario?' <span class="selo-temp" title="Só repõe matérias específicas">temporário</span>':'';
+  const r=mat&&a?(a.reposicoes||[]).find(x=>x.materia===mat):null;
+  if(r&&a.turma) h+=` <span class="selo-temp" style="color:#b45309;background:#fef3c7;border-color:#fde68a" title="Repõe esta matéria nesta turma">reposição · origem: ${a.turma}</span>`;
+  return h;
 }
 
 function materiasAtribuidasDaTurma(turmaCru){   // turmaCru: valor do <select> (sem escape)
@@ -2138,9 +2211,10 @@ function loadChamada(){
       html+=`
     <div class="check-row">
       <input type="checkbox" id="ch-${m}" ${marcado?'checked':''}>
-      <label for="ch-${m}">${a.nome}${seloTemp(a)}</label>
+      <label for="ch-${m}">${a.nome}${seloTemp(a,mat)}</label>
     </div>`;
-    }
+    },
+    mat
   );
   div.innerHTML=html;
   if(!data) return;
@@ -2362,7 +2436,7 @@ function renderNotasTable(alunos,mat){
       const notasAluno=dados.materias[mat]?.notas?.[m]||{};
       const sit=situacaoNotas(notasAluno,currentCalculo);
 
-      html+=`<tr><td class="font-medium" style="color: #334155;">${a.nome}${seloTemp(a)}</td>`;
+      html+=`<tr><td class="font-medium" style="color: #334155;">${a.nome}${seloTemp(a,mat)}</td>`;
 
       currentEvaluations.forEach(av=>{
         const val=notasAluno[av]!==undefined?notasAluno[av]:'';
@@ -2385,7 +2459,8 @@ function renderNotasTable(alunos,mat){
         :`<td class="text-center"><input class="nota-grid-input" type="number" min="0" max="${R.nota_maxima}" step="0.1" value="${recTxt}" data-student="${m}" data-eval="${R.recuperacao}" oninput="recalcStudentAverage('${m}')" ${podeRec?'':'disabled'}></td>`;
 
       html+=`<td class="text-center" id="sit-${m}">${_celulaSituacao(sit)}</td></tr>`;
-    }
+    },
+    mat
   );
   
   html+='</tbody></table></div>';
