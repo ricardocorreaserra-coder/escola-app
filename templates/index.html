@@ -933,6 +933,10 @@ tr.group-row td {
           <label for="nt-aval">Nova avaliação</label>
           <input id="nt-aval" placeholder="Atividade 3">
         </div>
+        <div class="form-group" id="nt-peso-grupo" style="display:none">
+          <label for="nt-peso">Valor (pontos)</label>
+          <input id="nt-peso" type="number" min="1" max="100" step="0.5" placeholder="Ex.: 20">
+        </div>
         <div style="flex: 0 0 auto;" data-papeis="admin,professor">
           <button class="btn btn-blue" onclick="addAvaliacao()"><i class="ti ti-plus"></i> Adicionar</button>
         </div>
@@ -1145,6 +1149,7 @@ tr.group-row td {
 let dados={alunos:{},materias:{},turmas:{}};
 let editandoId=null;
 let currentEvaluations=[];
+let currentCalculo='media', currentPesos={}, currentAlunoIds=[];   // modo de cálculo da matéria aberta em Notas
 
 async function api(url,method='GET',body=null){
   const opts={method,headers:{'Content-Type':'application/json'}};
@@ -1192,7 +1197,7 @@ function ehRecuperacao(nome){
 function _arred2(x){ return Number(x.toFixed(2)); }   // meio para cima, igual ao servidor
 
 // Média abaixo da mínima leva à recuperação; na recuperação a média é só a nota dela.
-function situacaoNotas(notasAluno){
+function situacaoNotas(notasAluno,calculo){
   const R=regrasNotas();
   const regulares=[];
   let rec=null;
@@ -1204,7 +1209,8 @@ function situacaoNotas(notasAluno){
     else regulares.push(n);
   });
   if(!regulares.length) return {media:null,mediaAvaliacoes:null,recuperacao:rec,porRecuperacao:false,situacao:'sem_notas'};
-  const mediaAv=_arred2(regulares.reduce((a,b)=>a+b,0)/regulares.length);
+  const somaAv=regulares.reduce((a,b)=>a+b,0);
+  const mediaAv=_arred2(calculo==='soma'?somaAv:somaAv/regulares.length);
   if(mediaAv>=R.media_aprovacao) return {media:mediaAv,mediaAvaliacoes:mediaAv,recuperacao:rec,porRecuperacao:false,situacao:'aprovado'};
   if(rec===null) return {media:mediaAv,mediaAvaliacoes:mediaAv,recuperacao:null,porRecuperacao:false,situacao:'recuperacao'};
   const r2=_arred2(rec);
@@ -1218,8 +1224,9 @@ function rotuloSituacao(sit){
   return {classe:'reprovado',texto:'Reprovado'};
 }
 
-function textoRegraNotas(){
+function textoRegraNotas(soma){
   const R=regrasNotas();
+  if(soma) return `Soma de pontos: cada avaliação tem um valor máximo e a nota final é a soma das notas (o ideal é distribuir ${R.nota_maxima} pontos). Mínimo para aprovação: ${R.media_aprovacao}. Abaixo disso o aluno vai para recuperação e, nela, o total passa a ser apenas a nota da recuperação.`;
   return `Notas de 0 a ${R.nota_maxima}. Média mínima para aprovação: ${R.media_aprovacao}. Abaixo disso o aluno vai para recuperação e, nela, a média passa a ser apenas a nota da recuperação.`;
 }
 
@@ -2286,6 +2293,9 @@ function loadNotas(){
     return;
   }
   
+  currentCalculo=dados.materias[mat]?.calculo==='soma'?'soma':'media';
+  currentPesos=Object.assign({},dados.materias[mat]?.pesos||{});
+  atualizarCampoPeso();
   const alunos=alunosOrdenados().filter(([,a])=>(a.materias||[]).includes(mat));
   if(!alunos.length){
     div.innerHTML=avisoAlunosForaDaMateria(mat)+'<div style="padding: 1rem; text-align: center; color: #64748b;">Nenhum aluno associado a esta matéria.</div>';
@@ -2326,20 +2336,31 @@ function renderNotasTable(alunos,mat){
   if(dados.conversao_notas?.pendente){
     html+='<div class="regra-notas" style="color:#b45309; background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:8px 12px"><strong>Atenção:</strong> há notas antigas (escala 0–10) ainda não convertidas para 0–100. Abra a aba <strong>Backup</strong> e use “Converter notas antigas”.</div>';
   }
-  html+=`<div class="regra-notas">${textoRegraNotas()}</div>`;
+  const soma=currentCalculo==='soma';
+  currentAlunoIds=alunos.map(([m])=>m);
+  if(SL){
+    html+=`<div class="regra-notas"><strong>Cálculo da nota:</strong> ${soma?'Soma de pontos':'Média aritmética'}</div>`;
+  }else{
+    html+=`<div class="form-group" style="max-width:280px; margin-bottom:10px"><label for="nt-calculo">Cálculo da nota</label><select id="nt-calculo" onchange="trocarCalculo(this.value)"><option value="media" ${soma?'':'selected'}>Média aritmética</option><option value="soma" ${soma?'selected':''}>Soma de pontos</option></select></div>`;
+  }
+  html+=`<div class="regra-notas">${textoRegraNotas(soma)}</div>`;
+  if(soma) html+='<div class="regra-notas" id="nt-distribuidos" style="font-weight:600"></div>';
   html+='<div class="table-container"><table class="stripe">';
   html+='<thead><tr><th>Aluno</th>';
   currentEvaluations.forEach(av=>{
-    html+=`<th class="text-center">${av}</th>`;
+    const pv=currentPesos[av];
+    if(!soma) html+=`<th class="text-center">${av}</th>`;
+    else if(SL) html+=`<th class="text-center">${av}${pv?` (${fmtNota(pv)})`:''}</th>`;
+    else html+=`<th class="text-center">${av}<br><input class="nota-grid-input" style="width:64px" type="number" min="1" max="${R.nota_maxima}" step="0.5" placeholder="valor" title="Valor da avaliação em pontos" value="${pv||''}" data-peso="${av}" oninput="mudouPeso()"></th>`;
   });
-  html+='<th class="text-center">Média</th><th class="text-center">Recuperação</th><th class="text-center">Situação</th></tr></thead><tbody>';
+  html+=`<th class="text-center">${soma?'Total':'Média'}</th><th class="text-center">Recuperação</th><th class="text-center">Situação</th></tr></thead><tbody>`;
   const colspanGrupo=currentEvaluations.length+4;
 
   agruparPorTurma(alunos,
     (label)=>{ html+=`<tr class="group-row"><td colspan="${colspanGrupo}">${label}</td></tr>`; },
     (m,a)=>{
       const notasAluno=dados.materias[mat]?.notas?.[m]||{};
-      const sit=situacaoNotas(notasAluno);
+      const sit=situacaoNotas(notasAluno,currentCalculo);
 
       html+=`<tr><td class="font-medium" style="color: #334155;">${a.nome}${seloTemp(a)}</td>`;
 
@@ -2347,7 +2368,7 @@ function renderNotasTable(alunos,mat){
         const val=notasAluno[av]!==undefined?notasAluno[av]:'';
         html+=SL
           ?`<td class="text-center">${val===''?'—':fmtNota(val)}</td>`
-          :`<td class="text-center"><input class="nota-grid-input" type="number" min="0" max="${R.nota_maxima}" step="0.1" value="${val}" data-student="${m}" data-eval="${av}" oninput="recalcStudentAverage('${m}')"></td>`;
+          :`<td class="text-center"><input class="nota-grid-input" type="number" min="0" max="${(soma&&currentPesos[av])||R.nota_maxima}" step="0.1" value="${val}" data-student="${m}" data-eval="${av}" oninput="recalcStudentAverage('${m}')"></td>`;
       });
 
       const mediaAv=sit.mediaAvaliacoes;
@@ -2371,6 +2392,63 @@ function renderNotasTable(alunos,mat){
   if(!SL) html+=`<div class="table-footer" style="align-items:center; gap:14px"><span class="msg" id="nt-msg-rodape" style="margin:0"></span><button class="btn-save-notas" onclick="salvarNotas()">Salvar Notas</button></div>`;
   
   div.innerHTML=html;
+  atualizarDistribuidos();
+}
+
+function atualizarCampoPeso(){
+  const g=document.getElementById('nt-peso-grupo');
+  if(g) g.style.display=(currentCalculo==='soma'&&!notasSoLeitura())?'':'none';
+}
+
+function _chaveAval(raw){
+  return currentEvaluations.find(x=>x===raw||x===chaveDe(raw))||raw;
+}
+
+// Guarda na memória o que foi digitado, para não perder ao redesenhar a tabela
+function _guardarDigitados(mat){
+  if(!dados.materias[mat].notas) dados.materias[mat].notas={};
+  currentAlunoIds.forEach(m=>{ dados.materias[mat].notas[m]=_notasDigitadas(m); });
+}
+
+function atualizarDistribuidos(){
+  const el=document.getElementById('nt-distribuidos');
+  if(!el) return;
+  const R=regrasNotas();
+  const total=currentEvaluations.reduce((t,av)=>t+(Number(currentPesos[av])||0),0);
+  const t=_arred2(total);
+  const ok=Math.abs(t-R.nota_maxima)<1e-9;
+  el.style.color=ok?'#059669':'#b45309';
+  el.textContent=`Distribuídos: ${fmtNota(t)} de ${R.nota_maxima} pontos`+(ok?' ✓':(t>R.nota_maxima?' — passou do total':' — ainda não fecha '+R.nota_maxima));
+}
+
+function mudouPeso(){
+  const R=regrasNotas();
+  document.querySelectorAll('input[data-peso]').forEach(inp=>{
+    const k=_chaveAval(inp.dataset.peso);
+    const n=parseFloat(String(inp.value).replace(',','.'));
+    if(!isNaN(n)&&n>0) currentPesos[k]=n; else delete currentPesos[k];
+    document.querySelectorAll(`input[data-eval="${CSS.escape(inp.dataset.peso)}"]`).forEach(c=>{ c.max=(!isNaN(n)&&n>0)?n:R.nota_maxima; });
+  });
+  currentAlunoIds.forEach(recalcStudentAverage);
+  atualizarDistribuidos();
+}
+
+function trocarCalculo(novo){
+  const mat=chaveDe(document.getElementById('nt-mat').value);
+  if(!mat||novo===currentCalculo) return;
+  const msg=document.getElementById('nt-msg');
+  const temNotas=currentAlunoIds.some(m=>Object.keys(_notasDigitadas(m)).length);
+  if(temNotas&&!confirm('Já existem notas lançadas nesta matéria. Trocar o modo de cálculo muda o significado do resultado (por exemplo, 20 e 75 dão média 47,5, mas soma 95). Deseja trocar mesmo assim?')){
+    document.getElementById('nt-calculo').value=currentCalculo;
+    return;
+  }
+  _guardarDigitados(mat);
+  currentCalculo=novo;
+  msg.textContent='';
+  atualizarCampoPeso();
+  const alunos=alunosOrdenados().filter(([,a])=>(a.materias||[]).includes(mat));
+  renderNotasTable(alunos,mat);
+  mostrarMsgNotas('Modo alterado. Clique em “Salvar Notas” para gravar.','#b45309',6000);
 }
 
 // Lê os campos de um aluno na grade: {avaliação: valor digitado}
@@ -2412,27 +2490,34 @@ function addAvaliacao(){
     return;
   }
   
+  let pesoNovo=null;
+  if(currentCalculo==='soma'){
+    pesoNovo=parseFloat(String(document.getElementById('nt-peso').value).replace(',','.'));
+    if(isNaN(pesoNovo)||pesoNovo<=0||pesoNovo>regrasNotas().nota_maxima){
+      msg.style.color='#ef4444';
+      msg.textContent='Informe o valor da avaliação em pontos (de 1 a '+regrasNotas().nota_maxima+').';
+      return;
+    }
+  }
+  _guardarDigitados(mat);   // antes de redesenhar, para não perder o que foi digitado (inclusive a recuperação)
   currentEvaluations.push(aval);
+  if(pesoNovo!==null) currentPesos[aval]=pesoNovo;
   avalInput.value='';
+  document.getElementById('nt-peso').value='';
   msg.textContent='';
   
   const alunos=alunosOrdenados().filter(([,a])=>(a.materias||[]).includes(mat));
-  
-  // Guarda na memória os valores digitados (inclusive a recuperação) para não perdê-los ao redesenhar
-  alunos.forEach(([m])=>{
-    if(!dados.materias[mat].notas) dados.materias[mat].notas={};
-    dados.materias[mat].notas[m]=_notasDigitadas(m);
-  });
   
   renderNotasTable(alunos,mat);
 }
 
 function recalcStudentAverage(matricula){
   const R=regrasNotas();
-  const sit=situacaoNotas(_notasDigitadas(matricula));
+  const sit=situacaoNotas(_notasDigitadas(matricula),currentCalculo);
   const mediaAv=sit.mediaAvaliacoes;
 
   const mediaBadge=document.getElementById(`media-${matricula}`);
+  if(!mediaBadge) return;
   if(mediaAv!==null){
     mediaBadge.textContent=mediaAv.toFixed(2);
     mediaBadge.className='media-badge '+(mediaAv>=R.media_aprovacao?'aprovado':'recuperacao');
@@ -2464,20 +2549,32 @@ async function salvarNotas(){
   const notas={};
   let foraDoLimite=0;
   
+  const soma=currentCalculo==='soma';
+  const pesos={};
+  currentEvaluations.forEach(av=>{ const p=Number(currentPesos[av]); if(p>0) pesos[av]=p; });
+  const semValor=new Set();
   alunos.forEach(([m])=>{
     notas[m]={};
     Object.entries(_notasDigitadas(m)).forEach(([av,numVal])=>{
-      if(numVal>=0&&numVal<=R.nota_maxima) notas[m][av]=numVal;
+      const limite=(soma&&!ehRecuperacao(av))?(pesos[_chaveAval(av)]):R.nota_maxima;
+      if(limite===undefined){ semValor.add(av); return; }
+      if(numVal>=0&&numVal<=limite) notas[m][av]=numVal;
       else foraDoLimite++;
     });
   });
 
+  if(semValor.size){
+    mostrarMsgNotas(`Informe o valor (em pontos) da avaliação: ${[...semValor].join(', ')}.`,'#ef4444',0);
+    return;
+  }
   if(foraDoLimite){
-    mostrarMsgNotas(`Há ${foraDoLimite} nota(s) fora do intervalo de 0 a ${R.nota_maxima}. Corrija e salve de novo.`,'#ef4444',0);
+    mostrarMsgNotas(soma
+      ?`Há ${foraDoLimite} nota(s) maior(es) que o valor da avaliação (ou negativa). Corrija e salve de novo.`
+      :`Há ${foraDoLimite} nota(s) fora do intervalo de 0 a ${R.nota_maxima}. Corrija e salve de novo.`,'#ef4444',0);
     return;
   }
   
-  const r=await api('/api/notas','POST',{materia:mat,notas});
+  const r=await api('/api/notas','POST',{materia:mat,notas,calculo:currentCalculo,pesos});
   if(r.ok){
     await refresh();
     loadNotas();
@@ -2522,10 +2619,12 @@ function loadBoletim(){
   materias.forEach(nome=>{
     const matDados=dados.materias[nome];
     const notasAluno=matDados?.notas?.[mat]||{};
-    const sit=situacaoNotas(notasAluno);
+    const somaM=matDados?.calculo==='soma';
+    const pesosM=matDados?.pesos||{};
+    const sit=situacaoNotas(notasAluno,somaM?'soma':'media');
     const rot=rotuloSituacao(sit);
     const badgeClass=rot.classe;
-    const badgeText=sit.media!==null?rot.texto+' — Média: '+sit.media.toFixed(2):'Sem notas';
+    const badgeText=sit.media!==null?rot.texto+' — '+(somaM?'Total: ':'Média: ')+sit.media.toFixed(2):'Sem notas';
     const avals=Object.keys(notasAluno).filter(av=>!ehRecuperacao(av)).sort();
     const colsRec=sit.porRecuperacao?[regrasNotas().recuperacao]:[];
     const valorDe=(av)=>ehRecuperacao(av)?sit.recuperacao:notasAluno[av];
@@ -2538,14 +2637,14 @@ function loadBoletim(){
     if(avals.length){
       const colunas=[...avals,...colsRec];
       html+='<div class="table-container"><table class="stripe"><thead><tr>';
-      colunas.forEach(av=>{html+=`<th class="text-center">${av}</th>`;});
+      colunas.forEach(av=>{html+=`<th class="text-center">${av}${somaM&&pesosM[av]&&!ehRecuperacao(av)?` (${fmtNota(pesosM[av])})`:''}</th>`;});
       html+='</tr></thead><tbody><tr>';
       colunas.forEach(av=>{html+=`<td class="text-center font-medium">${valorDe(av)}</td>`;});
       html+='</tr></tbody></table></div>';
       if(sit.porRecuperacao){
-        html+=`<div class="regra-notas" style="margin:.5rem 0 0">Média das avaliações: ${sit.mediaAvaliacoes.toFixed(2)} (abaixo de ${regrasNotas().media_aprovacao}). Na recuperação, a média passa a ser a nota da recuperação.</div>`;
+        html+=`<div class="regra-notas" style="margin:.5rem 0 0">${somaM?'Total':'Média'} das avaliações: ${sit.mediaAvaliacoes.toFixed(2)} (abaixo de ${regrasNotas().media_aprovacao}). Na recuperação, ${somaM?'o total passa':'a média passa'} a ser a nota da recuperação.</div>`;
       }else if(sit.situacao==='recuperacao'){
-        html+=`<div class="regra-notas" style="margin:.5rem 0 0">Média abaixo de ${regrasNotas().media_aprovacao}: aluno em recuperação. A média final será a nota da recuperação.</div>`;
+        html+=`<div class="regra-notas" style="margin:.5rem 0 0">${somaM?'Total':'Média'} abaixo de ${regrasNotas().media_aprovacao}: aluno em recuperação. ${somaM?'O total final será':'A média final será'} a nota da recuperação.</div>`;
       }
     }else{
       html+='<div class="no-grades">Nenhuma nota lançada.</div>';
