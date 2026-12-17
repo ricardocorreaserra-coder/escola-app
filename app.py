@@ -334,6 +334,18 @@ def turma_na_materia(aluno, materia):
             return r["turma"]
     return aluno.get("turma", "")
 
+def _cursos_do_aluno(d, aluno):
+    """Cursos do aluno, deduzidos das matérias com professor atribuído na turma principal dele.
+    Vazio = não dá para saber (turma sem atribuições ou matérias sem curso): nesse caso não há restrição."""
+    t = aluno.get("turma", "")
+    cursos = set()
+    for a in d.get("atribuicoes", []):
+        if a.get("turma") == t:
+            c = (d["materias"].get(a.get("materia")) or {}).get("curso", "")
+            if c:
+                cursos.add(c)
+    return cursos
+
 def _desfazer_reposicao(aluno, r):
     """Remove a reposição; se ela foi quem deu a matéria ao aluno, a matéria sai junto (se nenhuma outra a usa)."""
     aluno["reposicoes"] = [x for x in (aluno.get("reposicoes") or []) if x is not r]
@@ -686,6 +698,12 @@ def add_reposicao(matricula):
         return jsonify({"erro": "A reposição é em OUTRA turma. Para a turma principal, use as matérias do aluno."}), 400
     if materia not in d["materias"] or materia not in _materias_da_turma(d, turma):
         return jsonify({"erro": "Essa matéria não é lecionada nessa turma (não há professor atribuído)."}), 400
+    cursos = _cursos_do_aluno(d, aluno)
+    if cursos and (d["materias"][materia].get("curso") or "") not in cursos:
+        nomes = ", ".join(sorted(html.unescape(c) for c in cursos))
+        curso_m = html.unescape(d["materias"][materia].get("curso") or "") or "sem curso"
+        return jsonify({"erro": f"Aluno de {nomes} só pode repor matérias do próprio curso. "
+                                f"A matéria “{html.unescape(materia)}” é de: {curso_m}."}), 400
     reps = aluno.setdefault("reposicoes", [])
     atual = next((r for r in reps if r.get("materia") == materia), None)
     if atual:
