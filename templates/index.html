@@ -543,6 +543,21 @@ tr.group-row td {
       <div id="a-temp-box" style="display:none; margin-top:8px"></div>
       <div class="msg" id="a-msg"></div>
     </div>
+    <div class="card" data-papeis="admin,secretaria">
+      <h3>Aluno temporário — reposição em outra turma</h3>
+      <p style="font-size:13px;color:#64748b;margin:0 0 10px">Digite o nome de um aluno já cadastrado e escolha a matéria que ele vai repor, na turma onde ela está sendo dada. Ele continua na turma dele. Só aparecem matérias do curso do aluno.</p>
+      <input id="rp-aluno" list="rp-aluno-lista" placeholder="Nome do aluno (comece a digitar)" oninput="rpAlunoMudou()" autocomplete="off">
+      <datalist id="rp-aluno-lista"></datalist>
+      <div id="rp-info" style="margin-top:10px"></div>
+      <div id="rp-form" style="display:none">
+        <div class="form-row" style="margin-top:8px">
+          <div class="form-group"><select id="rp-turma" onchange="rpTurmaMudou()"></select></div>
+          <div class="form-group"><select id="rp-materia"></select></div>
+          <button class="btn btn-blue" onclick="rpAdicionar()">+ Adicionar reposição</button>
+        </div>
+      </div>
+      <div class="msg" id="rp-msg"></div>
+    </div>
     <div class="card">
       <h3>Importar alunos via planilha</h3>
       <p style="font-size:13px; color:#64748b; margin-bottom:14px">
@@ -1181,6 +1196,8 @@ async function refresh(){
   renderConteudos();
   renderLogoPreview();
   renderConversaoNotas();
+  rpAlunoId=rpAcharAluno();
+  renderRepCard();
 }
 
 function showTab(id,el){
@@ -1605,6 +1622,112 @@ function abrirModal(id,nome,turma,temporario){
   renderReposicoesModal();
 }
 
+// Cursos do aluno: os das matérias com professor atribuído na turma principal dele (vazio = sem restrição)
+function cursosDoAluno(a){
+  const s=new Set();
+  (dados.atribuicoes||[]).filter(x=>x.turma===a.turma).forEach(x=>{
+    const c=(dados.materias[x.materia]||{}).curso;
+    if(c) s.add(c);
+  });
+  return s;
+}
+
+// Matérias que o aluno pode repor na turma (chave escapada): lecionadas lá, do curso dele e ainda sem reposição
+function materiasParaReposicao(a,turmaEsc){
+  const cs=cursosDoAluno(a);
+  const ja=new Set((a.reposicoes||[]).map(r=>r.materia));
+  return [...new Set((dados.atribuicoes||[]).filter(x=>x.turma===turmaEsc&&x.materia in (dados.materias||{})).map(x=>x.materia))]
+    .filter(m=>!ja.has(m)&&(cs.size===0||cs.has((dados.materias[m]||{}).curso||'\u0000')))
+    .sort((x,y)=>x.localeCompare(y,'pt-BR'));
+}
+
+function turmasParaReposicao(a){
+  return Object.keys(dados.turmas||{}).filter(t=>t!==a.turma&&materiasParaReposicao(a,t).length)
+    .sort((x,y)=>x.localeCompare(y,'pt-BR'));
+}
+
+// ---- Card "Aluno temporário — reposição" (aba Alunos) ----
+let rpAlunoId=null;
+
+function rpAcharAluno(){
+  const v=(document.getElementById('rp-aluno').value||'').trim().toLowerCase();
+  if(!v) return null;
+  const hit=Object.entries(dados.alunos||{}).find(([,a])=>textoDe(a.nome).trim().toLowerCase()===v);
+  return hit?hit[0]:null;
+}
+
+function rpAlunoMudou(){
+  rpAlunoId=rpAcharAluno();
+  document.getElementById('rp-msg').textContent='';
+  renderRepCard();
+}
+
+function rpTurmaMudou(){
+  const a=dados.alunos[rpAlunoId];
+  const t=document.getElementById('rp-turma').value;
+  const sm=document.getElementById('rp-materia');
+  const mats=a&&t?materiasParaReposicao(a,t):[];
+  sm.innerHTML='<option value="">Matéria a repor</option>'+mats.map(m=>`<option value="${m}">${m}</option>`).join('');
+}
+
+function renderRepCard(){
+  const dl=document.getElementById('rp-aluno-lista');
+  if(!dl) return;
+  dl.innerHTML=alunosOrdenados().map(([,a])=>`<option value="${a.nome}"></option>`).join('');
+  const info=document.getElementById('rp-info');
+  const form=document.getElementById('rp-form');
+  const a=rpAlunoId?dados.alunos[rpAlunoId]:null;
+  if(!a){
+    info.innerHTML=document.getElementById('rp-aluno').value.trim()?'<div style="font-size:13px;color:#b45309">Nenhum aluno cadastrado com esse nome.</div>':'';
+    form.style.display='none';
+    return;
+  }
+  if(!a.turma){
+    info.innerHTML='<div style="font-size:13px;color:#b45309">Este aluno está sem turma. Defina a turma dele primeiro (lápis na lista de alunos).</div>';
+    form.style.display='none';
+    return;
+  }
+  const cs=[...cursosDoAluno(a)];
+  const reps=(a.reposicoes||[]).map(r=>`<div style="display:flex;align-items:center;gap:8px;font-size:13px;margin-top:4px"><span>Repõe <strong>${r.materia}</strong> na turma ${r.turma}</span><button class="btn-icon btn-delete" title="Remover reposição" data-turma="${r.turma}" data-materia="${r.materia}" onclick="rpRemover(this.dataset.turma,this.dataset.materia)"><i class="ti ti-trash"></i></button></div>`).join('');
+  info.innerHTML=`<div style="font-size:13px">Turma: <span class="badge">${a.turma}</span> ${cs.length?'Curso: <span class="badge">'+cs.join(', ')+'</span>':'<span style="color:#94a3b8">(curso não identificado: sem restrição)</span>'}</div>${reps}`;
+  const turmas=turmasParaReposicao(a);
+  const st=document.getElementById('rp-turma');
+  const v=st.value;
+  st.innerHTML='<option value="">Turma onde ele vai repor</option>'+turmas.map(t=>`<option value="${t}">${t}</option>`).join('');
+  if(turmas.includes(v)) st.value=v;
+  rpTurmaMudou();
+  form.style.display='';
+  if(!turmas.length){
+    info.innerHTML+='<div style="font-size:13px;color:#b45309;margin-top:6px">Não há outra turma com matéria disponível para este aluno repor.</div>';
+    form.style.display='none';
+  }
+}
+
+async function rpAdicionar(){
+  const msg=document.getElementById('rp-msg');
+  const turma=document.getElementById('rp-turma').value;
+  const materia=document.getElementById('rp-materia').value;
+  if(!rpAlunoId||!turma||!materia){ msg.style.color='#ef4444'; msg.textContent='Escolha a turma e a matéria da reposição.'; return; }
+  const r=await api('/api/alunos/'+encodeURIComponent(rpAlunoId)+'/reposicoes','POST',{turma,materia});
+  if(r.ok){
+    msg.style.color='#10b981'; msg.textContent='Reposição adicionada.';
+    await refresh();
+  }else{
+    msg.style.color='#ef4444'; msg.textContent=r.erro;
+  }
+}
+
+async function rpRemover(turma,materia){
+  const msg=document.getElementById('rp-msg');
+  const r=await api('/api/alunos/'+encodeURIComponent(rpAlunoId)+'/reposicoes?turma='+encodeURIComponent(turma)+'&materia='+encodeURIComponent(materia),'DELETE');
+  if(r.ok){
+    msg.style.color='#10b981'; msg.textContent='Reposição removida.';
+    await refresh();
+  }else{
+    msg.style.color='#ef4444'; msg.textContent=r.erro;
+  }
+}
+
 function renderReposicoesModal(){
   if(!editandoId||!dados.alunos[editandoId]) return;
   const a=dados.alunos[editandoId];
@@ -1612,7 +1735,7 @@ function renderReposicoesModal(){
   lista.innerHTML=(a.reposicoes||[]).map(r=>`<div style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:4px"><span>${r.materia} — turma ${r.turma}</span><button class="btn-icon btn-delete" title="Remover reposição" data-turma="${r.turma}" data-materia="${r.materia}" onclick="delReposicao(this.dataset.turma,this.dataset.materia)"><i class="ti ti-trash"></i></button></div>`).join('')||'<div style="font-size:12px;color:#94a3b8;margin-bottom:4px">Nenhuma reposição.</div>';
   const st=document.getElementById('rep-turma');
   const v=st.value;
-  st.innerHTML='<option value="">Turma da reposição</option>'+Object.keys(dados.turmas||{}).sort((x,y)=>x.localeCompare(y,'pt-BR')).filter(t=>t!==a.turma).map(t=>`<option value="${t}">${t}</option>`).join('');
+  st.innerHTML='<option value="">Turma da reposição</option>'+turmasParaReposicao(a).map(t=>`<option value="${t}">${t}</option>`).join('');
   st.value=v;
   preencherMateriasReposicao();
 }
@@ -1621,8 +1744,7 @@ function preencherMateriasReposicao(){
   const t=document.getElementById('rep-turma').value;
   const sm=document.getElementById('rep-materia');
   const a=dados.alunos[editandoId]||{};
-  const ja=new Set((a.reposicoes||[]).map(r=>r.materia));
-  const mats=t?materiasAtribuidasDaTurma(t).filter(m=>!ja.has(m)):[];
+  const mats=t?materiasParaReposicao(a,t):[];
   sm.innerHTML='<option value="">'+(t?'Matéria a repor':'Escolha a turma primeiro')+'</option>'+mats.map(m=>`<option value="${m}">${m}</option>`).join('');
 }
 
