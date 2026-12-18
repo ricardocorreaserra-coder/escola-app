@@ -23,6 +23,7 @@ AULAS_POR_DIA = 4
 # Média abaixo de 60 leva à recuperação; na recuperação a média passa a ser apenas a nota dela.
 NOTA_MAXIMA = 100
 MEDIA_APROVACAO = 60
+FREQUENCIA_MINIMA = 75   # % de presença de referência: só ALERTA, não reprova
 AVAL_RECUPERACAO = "Recuperação"   # nome reservado da avaliação de recuperação
 
 
