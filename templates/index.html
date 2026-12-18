@@ -1664,7 +1664,7 @@ function rpAlunoMudou(){
 
 function rpTurmaMudou(){
   const a=dados.alunos[rpAlunoId];
-  const t=document.getElementById('rp-turma').value;
+  const t=chaveDe(document.getElementById('rp-turma').value);   // o <select> devolve o texto sem escape
   const sm=document.getElementById('rp-materia');
   const mats=a&&t?materiasParaReposicao(a,t):[];
   sm.innerHTML='<option value="">Matéria a repor</option>'+mats.map(m=>`<option value="${m}">${m}</option>`).join('');
@@ -1694,7 +1694,7 @@ function renderRepCard(){
   const st=document.getElementById('rp-turma');
   const v=st.value;
   st.innerHTML='<option value="">Turma onde ele vai repor</option>'+turmas.map(t=>`<option value="${t}">${t}</option>`).join('');
-  if(turmas.includes(v)) st.value=v;
+  st.value=v;
   rpTurmaMudou();
   form.style.display='';
   if(!turmas.length){
@@ -1741,7 +1741,7 @@ function renderReposicoesModal(){
 }
 
 function preencherMateriasReposicao(){
-  const t=document.getElementById('rep-turma').value;
+  const t=chaveDe(document.getElementById('rep-turma').value);   // o <select> devolve o texto sem escape
   const sm=document.getElementById('rep-materia');
   const a=dados.alunos[editandoId]||{};
   const mats=t?materiasParaReposicao(a,t):[];
