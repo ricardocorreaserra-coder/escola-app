@@ -87,7 +87,14 @@ def add_security_headers(response):
 
 def get_conn():
     if DATABASE_URL:
-        return psycopg2.connect(DATABASE_URL)
+        # Nunca esperar para sempre: a conexão e os bloqueios têm prazo. Sem isso, uma sessão presa no banco
+        # deixava a partida do sistema travada (o Render desistia sem mostrar nenhum erro).
+        conn = psycopg2.connect(DATABASE_URL, connect_timeout=15)
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute("SET lock_timeout = '10s'; SET statement_timeout = '120s'")
+        conn.autocommit = False
+        return conn
     db_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "escola_local.db")
     return sqlite3.connect(db_path)
 
@@ -211,7 +218,11 @@ def _garantir_coluna_versao(conn, c):
     """Controle otimista de concorrência: coluna `versao` na linha única de `dados`.
     Idempotente; linhas existentes começam na versão 1."""
     if DATABASE_URL:
-        c.execute("ALTER TABLE dados ADD COLUMN IF NOT EXISTS versao INTEGER NOT NULL DEFAULT 1")
+        # Só altera a tabela se a coluna faltar: o ALTER pede bloqueio exclusivo mesmo quando a coluna já existe.
+        c.execute("SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() "
+                  "AND table_name = 'dados' AND column_name = 'versao'")
+        if not c.fetchone():
+            c.execute("ALTER TABLE dados ADD COLUMN versao INTEGER NOT NULL DEFAULT 1")
     else:
         c.execute("PRAGMA table_info(dados)")
         if "versao" not in [r[1] for r in c.fetchall()]:
@@ -1984,7 +1995,19 @@ def desfazer_restauracao():
     _apagar_copia(copia["id"])
     return jsonify({"ok": True})
 
-init_db()
+def _iniciar_banco():
+    """Prepara o banco na partida. Tenta algumas vezes e, se não der, o sistema sobe mesmo assim (registrando o erro)
+    em vez de ficar travado sem abrir a porta; as telas voltam a funcionar quando o banco responder."""
+    for tentativa in range(1, 4):
+        try:
+            init_db()
+            return
+        except Exception:
+            app.logger.exception(f"Falha ao preparar o banco (tentativa {tentativa}/3)")
+            time.sleep(3)
+    print("AVISO: o banco não respondeu na partida; o sistema subiu sem confirmar as tabelas.")
+
+_iniciar_banco()
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
