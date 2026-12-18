@@ -424,7 +424,7 @@ def _verso_pagina(c, professor, trecho, n_dias, continuacao, calculo=CALCULO_MED
     _txt(c, xR0 + 3, yT - 9, "OBSERVAÇÕES:", FB, 7)
     # legenda de regras (no campo de observações)
     if calculo == CALCULO_SOMA:
-        leg = [f"Nota por soma de pontos (valor de cada avaliação entre parênteses).",
+        leg = ["Nota por soma de pontos (valor de cada avaliação entre parênteses).",
                f"Total mínimo para aprovação: {MEDIA_APROVACAO}.",
                "REC = recuperação: o total passa a ser a nota da recuperação."]
     else:
