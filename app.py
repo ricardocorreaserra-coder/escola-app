@@ -1,6 +1,6 @@
 from flask import Flask, request, jsonify, render_template, session, redirect, url_for, send_file, g, has_request_context
 from werkzeug.exceptions import HTTPException
-import os, html, psycopg2, sqlite3, json, uuid, time, datetime, base64, re, csv, io
+import os, html, psycopg2, sqlite3, json, uuid, time, datetime, base64, re, csv, io, hashlib, secrets, math
 from io import BytesIO
 from functools import wraps
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -14,10 +14,26 @@ from diario_pdf import (
 )
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "troque-esta-chave")
-
-SENHA = os.environ.get("APP_SENHA", "escola1234")
 DATABASE_URL = os.environ.get("DATABASE_URL")
+SENHA = os.environ.get("APP_SENHA", "escola1234")
+
+def _chave_secreta():
+    """Chave que assina as sessões. Em produção nunca usa um valor conhecido: sem SECRET_KEY,
+    deriva uma chave estável da DATABASE_URL (que é secreta), para o sistema continuar no ar."""
+    chave = os.environ.get("SECRET_KEY", "")
+    if chave and chave != "troque-esta-chave":
+        return chave
+    if DATABASE_URL:
+        print("AVISO: defina a variável SECRET_KEY no Render. Usando uma chave derivada da DATABASE_URL.")
+        return hashlib.sha256(("escola-app|" + DATABASE_URL).encode()).hexdigest()
+    return "chave-somente-para-testes-locais"
+
+app.secret_key = _chave_secreta()
+app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024   # 25 MB: cobre backup e planilhas com folga
+
+@app.errorhandler(413)
+def _arquivo_grande(_e):
+    return jsonify({"erro": "Arquivo muito grande (limite de 25 MB)."}), 413
 
 # Configurações de cookies de sessão seguros
 app.config.update(
@@ -80,7 +96,13 @@ def bootstrap_admin():
     if "usuarios" not in d:
         d["usuarios"] = {}
     if not d["usuarios"]:
-        admin_pass = os.environ.get("APP_SENHA", "escola1234")
+        admin_pass = os.environ.get("APP_SENHA")
+        if not admin_pass:
+            if DATABASE_URL:   # produção: nunca cria o admin com uma senha conhecida
+                admin_pass = secrets.token_urlsafe(9)
+                print(f"SENHA INICIAL DO ADMIN (troque ao entrar): {admin_pass}")
+            else:
+                admin_pass = "escola1234"
         d["usuarios"]["admin"] = {
             "usuario": "admin",
             "nome": "Administrador",
@@ -89,6 +111,52 @@ def bootstrap_admin():
         }
         save(d)
         print("Usuário inicial 'admin' criado com sucesso.")
+
+MAX_COPIAS_RESTAURACAO = 3
+
+def _guardar_copia(dados, usuario):
+    """Guarda o estado ATUAL antes de uma restauração (as 3 últimas cópias ficam no banco)."""
+    ph = "%s" if DATABASE_URL else "?"
+    agora = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=-3))).strftime("%d/%m/%Y %H:%M")
+    conn = get_conn()
+    c = conn.cursor()
+    try:
+        c.execute(f"INSERT INTO copias_restauracao (criado_em, usuario, conteudo) VALUES ({ph}, {ph}, {ph})",
+                  [agora, usuario, json.dumps(dados)])
+        c.execute("DELETE FROM copias_restauracao WHERE id NOT IN "
+                  f"(SELECT id FROM copias_restauracao ORDER BY id DESC LIMIT {MAX_COPIAS_RESTAURACAO})")
+        conn.commit()
+    finally:
+        c.close()
+        conn.close()
+
+def _ultima_copia(com_conteudo=False):
+    conn = get_conn()
+    c = conn.cursor()
+    try:
+        c.execute("SELECT id, criado_em, usuario" + (", conteudo" if com_conteudo else "") +
+                  " FROM copias_restauracao ORDER BY id DESC LIMIT 1")
+        row = c.fetchone()
+        if not row:
+            return None
+        out = {"id": row[0], "criado_em": row[1], "usuario": row[2]}
+        if com_conteudo:
+            out["conteudo"] = json.loads(row[3]) if isinstance(row[3], str) else row[3]
+        return out
+    finally:
+        c.close()
+        conn.close()
+
+def _apagar_copia(copia_id):
+    ph = "%s" if DATABASE_URL else "?"
+    conn = get_conn()
+    c = conn.cursor()
+    try:
+        c.execute(f"DELETE FROM copias_restauracao WHERE id = {ph}", [copia_id])
+        conn.commit()
+    finally:
+        c.close()
+        conn.close()
 
 class ConflitoDeVersao(Exception):
     """Alguém gravou entre a leitura e a gravação desta requisição."""
@@ -133,6 +201,12 @@ def init_db():
                 INSERT OR IGNORE INTO dados (id, conteudo)
                 VALUES (1, '{"alunos": {}, "materias": {}, "usuarios": {}, "turmas": {}}')
             """)
+        if DATABASE_URL:
+            c.execute("""CREATE TABLE IF NOT EXISTS copias_restauracao (
+                         id SERIAL PRIMARY KEY, criado_em TEXT NOT NULL, usuario TEXT NOT NULL, conteudo TEXT NOT NULL)""")
+        else:
+            c.execute("""CREATE TABLE IF NOT EXISTS copias_restauracao (
+                         id INTEGER PRIMARY KEY AUTOINCREMENT, criado_em TEXT NOT NULL, usuario TEXT NOT NULL, conteudo TEXT NOT NULL)""")
         conn.commit()
         _garantir_coluna_versao(conn, c)
     finally:
@@ -438,7 +512,23 @@ def get_dados():
         out.pop("config", None)  # logotipo só interessa ao admin
     else:
         out["conversao_notas"] = _situacao_conversao_notas(d)
+        out["senha_padrao"] = _admin_com_senha_padrao(ud)
+    copia = _ultima_copia()
+    if copia:
+        out["ultima_restauracao"] = {"criado_em": copia["criado_em"], "usuario": copia["usuario"]}
     return jsonify(out)
+
+_cache_senha_padrao = {}
+
+def _admin_com_senha_padrao(ud):
+    """True se o admin logado ainda usa a senha de fábrica (escola1234). Resultado em cache por hash."""
+    h = ud.get("senha_hash", "")
+    if h not in _cache_senha_padrao:
+        try:
+            _cache_senha_padrao[h] = check_password_hash(h, "escola1234")
+        except Exception:
+            _cache_senha_padrao[h] = False
+    return _cache_senha_padrao[h]
 
 def _materias_da_turma(d, turma):
     """Matérias atribuídas a algum professor nesta turma."""
@@ -1603,10 +1693,119 @@ def exportar_backup():
     nome_arquivo = f"backup_escola_{datetime.datetime.now().strftime('%Y-%m-%d_%H%M')}.json"
     return send_file(buf, as_attachment=True, download_name=nome_arquivo, mimetype="application/json")
 
+def _num_valido(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and 0 <= v <= NOTA_MAXIMA
+
+def _san_arvore(x):
+    """Reaplica a limpeza (escape de HTML) em tudo que vem do arquivo: um backup adulterado não pode
+    injetar código nas telas. É idempotente: dados já limpos não mudam."""
+    if isinstance(x, dict):
+        return {sanitize(k): _san_arvore(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [_san_arvore(v) for v in x]
+    if isinstance(x, str):
+        return sanitize_long(x)
+    return x
+
+def _normalizar_backup(bruto):
+    """Confere a estrutura do arquivo, limpa os textos e completa campos que faltam.
+    Retorna (dados, None) ou (None, mensagem_de_erro). Só considera os campos conhecidos do sistema."""
+    nome_ok = lambda t: html.unescape(str(t))
+    d = {}
+    for k in ("alunos", "materias", "turmas", "cursos", "professores"):
+        v = bruto.get(k, {})
+        if not isinstance(v, dict):
+            return None, f"O campo “{k}” do arquivo está em formato inválido."
+        d[k] = _san_arvore(v)
+    atrib = bruto.get("atribuicoes", [])
+    if not isinstance(atrib, list):
+        return None, "O campo “atribuicoes” do arquivo está em formato inválido."
+    d["atribuicoes"] = []
+    for a in _san_arvore(atrib):
+        if not (isinstance(a, dict) and all(isinstance(a.get(c), str) and a.get(c) for c in ("professor", "turma", "materia"))):
+            return None, "Há uma atribuição inválida no arquivo."
+        d["atribuicoes"].append({"professor": a["professor"], "turma": a["turma"], "materia": a["materia"]})
+
+    for mat, a in d["alunos"].items():
+        if not isinstance(a, dict) or not isinstance(a.get("nome"), str) or not a["nome"]:
+            return None, "Há um aluno com dados inválidos no arquivo."
+        if not isinstance(a.setdefault("turma", ""), str):
+            return None, f"Aluno “{nome_ok(a['nome'])}”: turma inválida."
+        mats = a.setdefault("materias", [])
+        if not isinstance(mats, list) or not all(isinstance(m, str) for m in mats):
+            return None, f"Aluno “{nome_ok(a['nome'])}”: lista de matérias inválida."
+        if a.get("temporario") is not True:
+            a.pop("temporario", None)
+        reps = a.get("reposicoes")
+        if reps is not None:
+            if not isinstance(reps, list) or not all(isinstance(r, dict) and isinstance(r.get("turma"), str)
+                                                     and isinstance(r.get("materia"), str) for r in reps):
+                return None, f"Aluno “{nome_ok(a['nome'])}”: reposições inválidas."
+            if not reps:
+                a.pop("reposicoes")
+
+    for nome, m in d["materias"].items():
+        if not isinstance(m, dict):
+            return None, f"Matéria “{nome_ok(nome)}” com dados inválidos."
+        for campo in ("chamadas", "notas", "conteudos", "pesos"):
+            if not isinstance(m.setdefault(campo, {}), dict):
+                return None, f"Matéria “{nome_ok(nome)}”: campo “{campo}” inválido."
+        for campo in ("curso", "professor"):
+            if not isinstance(m.setdefault(campo, ""), str):
+                return None, f"Matéria “{nome_ok(nome)}”: campo “{campo}” inválido."
+        for al, regs in m["chamadas"].items():
+            if not isinstance(regs, dict) or not all(isinstance(v, bool) for v in regs.values()):
+                return None, f"Matéria “{nome_ok(nome)}”: chamadas inválidas."
+        for al, regs in m["notas"].items():
+            if not isinstance(regs, dict) or not all(_num_valido(v) for v in regs.values()):
+                return None, f"Matéria “{nome_ok(nome)}”: há nota inválida (fora de 0 a {NOTA_MAXIMA} ou não numérica)."
+        for t, regs in m["conteudos"].items():
+            if not isinstance(regs, (dict, str)):
+                return None, f"Matéria “{nome_ok(nome)}”: conteúdos inválidos."
+        m["pesos"] = {av: p for av, p in m["pesos"].items()
+                      if isinstance(p, (int, float)) and not isinstance(p, bool) and math.isfinite(p) and 0 < p <= NOTA_MAXIMA}
+        if m.get("calculo") != "soma":
+            m.pop("calculo", None)
+        if not m["pesos"]:
+            m.pop("pesos")
+    return d, None
+
+def _config_valida(cfg):
+    """Só aceita no `config` o que o sistema usa, com o mesmo rigor do envio do logotipo."""
+    out = {}
+    if not isinstance(cfg, dict):
+        return out
+    mime, b64 = cfg.get("logo_mime"), cfg.get("logo_b64")
+    if (isinstance(mime, str) and re.fullmatch(r"image/(?:png|jpeg|jpg)", mime)
+            and isinstance(b64, str) and re.fullmatch(r"[A-Za-z0-9+/=]+", b64) and len(b64) <= 3_000_000):
+        out["logo_mime"], out["logo_b64"] = mime, b64
+    if cfg.get("escala_notas_resolvida") in ("converter", "dispensar"):
+        out["escala_notas_resolvida"] = cfg["escala_notas_resolvida"]
+    return out
+
+def _usuarios_validos(u):
+    """Logins de um arquivo de backup: estrutura correta e pelo menos um administrador."""
+    if not isinstance(u, dict) or not u:
+        return False
+    for login, x in u.items():
+        if not (isinstance(x, dict) and isinstance(login, str) and USUARIO_RE.match(login)
+                and isinstance(x.get("senha_hash"), str) and x.get("papel") in PAPEIS):
+            return False
+    return any(x.get("papel") == "admin" for x in u.values())
+
+def _aplicar_restauracao(atual, novo_dados, papel):
+    """Grava `novo_dados` guardando antes o estado atual (para poder desfazer).
+    Os logins atuais SEMPRE permanecem; a secretária também não altera o logotipo."""
+    _guardar_copia(atual, session.get("usuario", ""))
+    novo_dados.setdefault("usuarios", atual.get("usuarios", {}))
+    if papel != "admin":
+        novo_dados["config"] = atual.get("config", {})
+    save(novo_dados)
+
 @app.route("/api/backup/restaurar", methods=["POST"])
 @papel_required("admin", "secretaria")
 def restaurar_backup():
-    body = request.json or {}
+    body = request.get_json(silent=True) or {}
     novo = body.get("dados")
     if not isinstance(novo, dict):
         return jsonify({"erro": "Arquivo inválido."}), 400
@@ -1615,19 +1814,39 @@ def restaurar_backup():
     if not all(isinstance(novo.get(k), dict) for k in chaves_esperadas):
         return jsonify({"erro": "Esse arquivo não parece ser um backup válido deste sistema."}), 400
 
-    # Nunca restaura para um estado sem nenhum usuário (evita perder o acesso ao sistema).
-    # A secretária nunca altera usuários: os logins atuais sempre permanecem (ela não pode se
-    # promover a administradora com um arquivo adulterado).
-    atual = load()
-    if (papel_do_usuario(_usuario_atual(atual)) != "admin"
-            or not isinstance(novo.get("usuarios"), dict) or not novo.get("usuarios")):
-        novo["usuarios"] = atual.get("usuarios", {})
-    if "config" not in novo or not isinstance(novo.get("config"), dict):
-        novo["config"] = {}
-    if not isinstance(novo.get("atribuicoes"), list):
-        novo["atribuicoes"] = []
+    limpo, erro = _normalizar_backup(novo)
+    if erro:
+        return jsonify({"erro": erro + " Nada foi alterado."}), 400
+    limpo["config"] = _config_valida(novo.get("config"))
 
-    save(novo)
+    atual = load()
+    papel = papel_do_usuario(_usuario_atual(atual))
+    if papel == "admin" and _usuarios_validos(novo.get("usuarios")):
+        limpo["usuarios"] = novo["usuarios"]   # só o admin restaura logins, e só se o arquivo estiver íntegro
+    try:
+        _aplicar_restauracao(atual, limpo, papel)
+    except ConflitoDeVersao:
+        raise
+    except Exception:
+        app.logger.exception("Falha ao restaurar backup")
+        return jsonify({"erro": "Não foi possível guardar a cópia de segurança; a restauração foi cancelada. Nada foi alterado."}), 500
+    return jsonify({"ok": True})
+
+@app.route("/api/backup/desfazer", methods=["POST"])
+@papel_required("admin", "secretaria")
+def desfazer_restauracao():
+    """Volta ao estado que existia antes da última restauração (os logins atuais permanecem)."""
+    copia = _ultima_copia(com_conteudo=True)
+    if not copia:
+        return jsonify({"erro": "Não há restauração para desfazer."}), 404
+    limpo, erro = _normalizar_backup(copia["conteudo"])
+    if erro:
+        return jsonify({"erro": "A cópia guardada não pôde ser lida: " + erro}), 500
+    limpo["config"] = _config_valida(copia["conteudo"].get("config"))
+    atual = load()
+    papel = papel_do_usuario(_usuario_atual(atual))
+    _aplicar_restauracao(atual, limpo, papel)   # guarda o estado de agora: dá para "refazer"
+    _apagar_copia(copia["id"])
     return jsonify({"ok": True})
 
 init_db()
