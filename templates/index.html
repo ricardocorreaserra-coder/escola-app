@@ -520,6 +520,9 @@ tr.group-row td {
 </div>
 
 <main class="main-content" style="visibility:hidden">
+  <div id="aviso-senha" style="display:none; background:#fef3c7; border:1px solid #fde68a; color:#92400e; border-radius:8px; padding:10px 14px; margin-bottom:14px; font-size:14px">
+    <strong>Atenção:</strong> a senha do administrador ainda é a senha padrão do sistema. Troque agora, em <strong>Trocar senha</strong> (canto superior).
+  </div>
   <!-- SEÇÃO: ALUNOS -->
   <div id="sec-alunos" class="section active">
     <h2 class="section-title">Alunos</h2>
@@ -1100,7 +1103,7 @@ tr.group-row td {
     <div class="card">
       <h3>Restaurar backup</h3>
       <p style="font-size:13px; color:#ef4444; margin-bottom:14px">
-        <strong>Atenção:</strong> restaurar um backup substitui TODOS os dados atuais (alunos, turmas, notas, chamadas etc.) pelo que estiver salvo no arquivo. Essa ação não pode ser desfeita.<span data-papeis="secretaria"> Os usuários e as senhas do sistema não são alterados.</span>
+        <strong>Atenção:</strong> restaurar um backup substitui TODOS os dados atuais (alunos, turmas, notas, chamadas etc.) pelo que estiver salvo no arquivo. Antes de restaurar, o sistema guarda uma cópia do estado atual e você poderá <strong>desfazer</strong> a restauração logo abaixo.<span data-papeis="secretaria"> Os usuários e as senhas do sistema não são alterados.</span>
       </p>
       <div class="form-row">
         <div class="form-group">
@@ -1109,6 +1112,10 @@ tr.group-row td {
         <button class="btn btn-blue" onclick="restaurarBackup()"><i class="ti ti-upload"></i> Restaurar backup</button>
       </div>
       <div class="msg" id="bk-msg"></div>
+      <div id="bk-desfazer" style="display:none; margin-top:14px; padding-top:12px; border-top:1px solid #e2e8f0">
+        <p id="bk-desfazer-texto" style="font-size:13px; color:#334155; margin-bottom:10px"></p>
+        <button class="btn btn-primary" onclick="desfazerRestauracao()"><i class="ti ti-arrow-back-up"></i> Desfazer última restauração</button>
+      </div>
     </div>
   </div>
 </main>
@@ -1198,6 +1205,7 @@ async function refresh(){
   renderConversaoNotas();
   rpAlunoId=rpAcharAluno();
   renderRepCard();
+  atualizarAvisosGerais();
 }
 
 function showTab(id,el){
@@ -3032,7 +3040,7 @@ async function restaurarBackup(){
     msg.textContent='Escolha um arquivo de backup (.json).';
     return;
   }
-  if(!confirm('Tem certeza? Isso vai substituir TODOS os dados atuais pelos do arquivo de backup. Essa ação não pode ser desfeita.')){
+  if(!confirm('Tem certeza? Isso vai substituir TODOS os dados atuais pelos do arquivo de backup.\n\nO sistema guarda uma cópia do estado atual, e você poderá desfazer na tela de Backup.')){
     return;
   }
   const reader=new FileReader();
@@ -3057,6 +3065,33 @@ async function restaurarBackup(){
     }
   };
   reader.readAsText(file);
+}
+
+async function desfazerRestauracao(){
+  const u=dados.ultima_restauracao;
+  if(!u) return;
+  if(!confirm(`Voltar ao estado de antes da restauração feita em ${u.criado_em} por ${textoDe(u.usuario)}?\n\nO estado de agora também será guardado, então dá para voltar atrás.`)) return;
+  const msg=document.getElementById('bk-msg');
+  const r=await api('/api/backup/desfazer','POST',{});
+  if(r.ok){
+    msg.style.color='#10b981';
+    msg.textContent='Restauração desfeita.';
+    await refresh();
+  }else{
+    msg.style.color='#ef4444';
+    msg.textContent=r.erro||'Não foi possível desfazer.';
+  }
+}
+
+function atualizarAvisosGerais(){
+  const u=dados.ultima_restauracao;
+  const bx=document.getElementById('bk-desfazer');
+  if(bx){
+    bx.style.display=u?'':'none';
+    if(u) document.getElementById('bk-desfazer-texto').textContent=`Última cópia de segurança: estado de antes da restauração feita em ${u.criado_em} por ${textoDe(u.usuario)}.`;
+  }
+  const av=document.getElementById('aviso-senha');
+  if(av) av.style.display=dados.senha_padrao?'':'none';
 }
 
 const PAPEL_LABEL={admin:'Administrador',secretaria:'Secretária',professor:'Professor'};
