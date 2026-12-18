@@ -516,12 +516,17 @@ tr.group-row td {
     <button class="tab" data-papeis="admin,secretaria,professor" onclick="showTab('diario',this)">Diário</button>
     <button class="tab" data-papeis="admin" onclick="showTab('usuarios',this)">Usuários</button>
     <button class="tab" data-papeis="admin,secretaria" onclick="showTab('backup',this)">Backup</button>
+    <button class="tab" data-papeis="admin,secretaria" onclick="showTab('historico',this)">Histórico</button>
   </div>
 </div>
 
 <main class="main-content" style="visibility:hidden">
   <div id="aviso-senha" style="display:none; background:#fef3c7; border:1px solid #fde68a; color:#92400e; border-radius:8px; padding:10px 14px; margin-bottom:14px; font-size:14px">
     <strong>Atenção:</strong> a senha do administrador ainda é a senha padrão do sistema. Troque agora, em <strong>Trocar senha</strong> (canto superior).
+  </div>
+  <div id="aviso-backup" style="display:none; background:#fef3c7; border:1px solid #fde68a; color:#92400e; border-radius:8px; padding:10px 14px; margin-bottom:14px; font-size:14px; align-items:center; gap:12px; flex-wrap:wrap">
+    <span><strong>Backup:</strong> <span id="aviso-backup-texto"></span> Baixe um agora para proteger os dados.</span>
+    <button class="btn btn-primary" style="height:32px; padding:0 12px" onclick="baixarBackup()"><i class="ti ti-download"></i> Baixar agora</button>
   </div>
   <!-- SEÇÃO: ALUNOS -->
   <div id="sec-alunos" class="section active">
@@ -616,6 +621,9 @@ tr.group-row td {
         <div class="form-group">
           <input id="t-nome" placeholder="Nome da turma (ex: 9º Ano A)">
         </div>
+        <div class="form-group">
+          <select id="t-curso"><option value="">Curso da turma (opcional)</option></select>
+        </div>
         <button class="btn btn-primary" onclick="addTurma()"><i class="ti ti-plus"></i> Cadastrar</button>
       </div>
       <div class="msg" id="t-msg"></div>
@@ -627,12 +635,13 @@ tr.group-row td {
           <thead>
             <tr>
               <th>Turma</th>
+              <th>Curso</th>
               <th>Alunos</th>
               <th style="width: 150px;" class="text-center">Ações</th>
             </tr>
           </thead>
           <tbody>
-            <tr><td colspan="3" style="color:#94a3b8" class="text-center">Nenhuma turma cadastrada.</td></tr>
+            <tr><td colspan="4" style="color:#94a3b8" class="text-center">Nenhuma turma cadastrada.</td></tr>
           </tbody>
         </table>
       </div>
@@ -1079,6 +1088,25 @@ tr.group-row td {
   </div>
 
   <!-- SEÇÃO: BACKUP -->
+  <div id="sec-historico" class="section">
+    <div class="card">
+      <h3>Histórico de alterações</h3>
+      <p style="font-size:13px;color:#64748b;margin:0 0 10px">Quem alterou notas e chamadas, e quando. Mostra as alterações mais recentes primeiro (guarda as últimas 20.000).</p>
+      <div class="form-row">
+        <div class="form-group"><select id="hi-materia"><option value="">Todas as matérias</option></select></div>
+        <div class="form-group"><input id="hi-aluno" placeholder="Nome do aluno (opcional)" onkeydown="if(event.key==='Enter')loadHistorico()"></div>
+        <button class="btn btn-primary" onclick="loadHistorico()"><i class="ti ti-search"></i> Buscar</button>
+      </div>
+      <div class="table-container">
+        <table class="stripe">
+          <thead><tr><th>Quando</th><th>Quem</th><th>Tipo</th><th>Matéria</th><th>Turma</th><th>Aluno</th><th>Alteração</th></tr></thead>
+          <tbody id="hi-corpo"></tbody>
+        </table>
+      </div>
+      <div class="msg" id="hi-msg"></div>
+    </div>
+  </div>
+
   <div id="sec-backup" class="section">
     <h2 class="section-title">Backup</h2>
     <div class="card">
@@ -1217,6 +1245,21 @@ function showTab(id,el){
   if(id==='notas') loadNotas();
   if(id==='chamada') loadChamada();
   if(id==='usuarios') loadUsuarios();
+  if(id==='historico') loadHistorico();
+}
+
+async function loadHistorico(){
+  const sm=document.getElementById('hi-materia');
+  const v=sm.value;
+  sm.innerHTML='<option value="">Todas as matérias</option>'+Object.keys(dados.materias||{}).sort((a,b)=>a.localeCompare(b,'pt-BR')).map(m=>`<option value="${m}">${m}</option>`).join('');
+  sm.value=v;
+  const q=new URLSearchParams({materia:sm.value,aluno:document.getElementById('hi-aluno').value.trim()});
+  const msg=document.getElementById('hi-msg');
+  const r=await api('/api/historico?'+q.toString());
+  const tb=document.getElementById('hi-corpo');
+  if(!r.itens){ msg.style.color='#ef4444'; msg.textContent=r.erro||'Não foi possível carregar o histórico.'; tb.innerHTML=''; return; }
+  msg.textContent='';
+  tb.innerHTML=r.itens.length?r.itens.map(i=>`<tr><td style="white-space:nowrap">${i.quando}</td><td>${i.usuario}</td><td>${i.tipo}</td><td>${i.materia}</td><td>${i.turma}</td><td>${i.aluno}</td><td>${i.detalhe}</td></tr>`).join(''):'<tr><td colspan="7" style="color:#94a3b8" class="text-center">Nenhuma alteração registrada ainda.</td></tr>';
 }
 
 // Regra de notas da escola (os valores vêm do servidor em dados.regras_notas; estes são só o padrão)
@@ -1408,15 +1451,24 @@ async function sincronizarTurma(turma){   // turma: valor sem escape (veio de da
 function renderTurmas(){
   const tb=document.querySelector('#t-turmas tbody');
   const nomes=Object.keys(dados.turmas).sort((a,b)=>a.localeCompare(b,'pt-BR'));
+  const cursos=Object.keys(dados.cursos||{}).sort((a,b)=>a.localeCompare(b,'pt-BR'));
+  const sc=document.getElementById('t-curso');
+  if(sc){
+    const v=sc.value;
+    sc.innerHTML='<option value="">Curso da turma (opcional)</option>'+cursos.map(c=>`<option value="${c}">${c}</option>`).join('');
+    sc.value=v;
+  }
   if(!nomes.length){
-    tb.innerHTML='<tr><td colspan="3" style="color:#94a3b8" class="text-center">Nenhuma turma cadastrada.</td></tr>';
+    tb.innerHTML='<tr><td colspan="4" style="color:#94a3b8" class="text-center">Nenhuma turma cadastrada.</td></tr>';
     return;
   }
+  const opcoesCurso=(sel)=>'<option value="">Sem curso</option>'+cursos.map(c=>`<option value="${c}" ${c===sel?'selected':''}>${c}</option>`).join('');
   tb.innerHTML=nomes.map(nome=>{
     const qtd=alunosOrdenados().filter(([,a])=>a.turma===nome).length;
     return `
     <tr>
       <td class="font-medium">${nome}</td>
+      <td><select data-t="${nome}" onchange="trocarCursoTurma(this)" style="height:34px; min-width:140px">${opcoesCurso((dados.turmas[nome]||{}).curso||'')}</select></td>
       <td>${qtd}</td>
       <td class="text-center">
         <button class="btn-icon btn-edit" title="Renomear turma" data-t="${nome}" onclick="renomearTurma(this.dataset.t)"><i class="ti ti-pencil"></i></button>
@@ -1632,6 +1684,8 @@ function abrirModal(id,nome,turma,temporario){
 
 // Cursos do aluno: os das matérias com professor atribuído na turma principal dele (vazio = sem restrição)
 function cursosDoAluno(a){
+  const ct=((dados.turmas||{})[a.turma]||{}).curso;
+  if(ct) return new Set([ct]);   // curso definido na turma
   const s=new Set();
   (dados.atribuicoes||[]).filter(x=>x.turma===a.turma).forEach(x=>{
     const c=(dados.materias[x.materia]||{}).curso;
@@ -1983,9 +2037,17 @@ async function importarAlunos(){
   }
 }
 
+async function trocarCursoTurma(sel){
+  const msg=document.getElementById('t-sync-msg');
+  const r=await api('/api/turmas/'+encodeURIComponent(sel.dataset.t)+'/curso','POST',{curso:sel.value});
+  msg.style.color=r.ok?'#10b981':'#ef4444';
+  msg.textContent=r.ok?(sel.value?`✓ Curso da turma "${textoDe(sel.dataset.t)}" definido: ${textoDe(sel.value)}.`:`✓ A turma "${textoDe(sel.dataset.t)}" ficou sem curso.`):(r.erro||'Não foi possível mudar o curso.');
+  await refresh();
+}
+
 async function addTurma(){
   const nome=document.getElementById('t-nome').value.trim();
-  const r=await api('/api/turmas','POST',{nome});
+  const r=await api('/api/turmas','POST',{nome,curso:document.getElementById('t-curso').value});
   const msg=document.getElementById('t-msg');
   if(r.ok){
     msg.style.color='#10b981';
@@ -2331,7 +2393,8 @@ function loadChamada(){
   }
   const chamadas=((dados.materias[mat]||{}).chamadas)||{};
   let registrados=0;
-  let html='';
+  const abaixoFreq=alunos.filter(([m])=>freqAbaixo(frequenciaAluno(mat,m)));
+  let html=abaixoFreq.length?`<div class="regra-notas" style="background:#fef3c7;border-color:#fde68a;color:#92400e"><strong>Frequência abaixo de ${regrasNotas().frequencia_minima||75}%:</strong> ${abaixoFreq.map(([m,a])=>`${a.nome} (${fmtPct(frequenciaAluno(mat,m).pct)})`).join(', ')}. É só um alerta: não altera a situação do aluno.</div>`:'';
   agruparPorTurma(alunos,
     (label)=>{ html+=`<div class="group-header">${label}</div>`; },
     (m,a)=>{
@@ -2341,7 +2404,7 @@ function loadChamada(){
       html+=`
     <div class="check-row">
       <input type="checkbox" id="ch-${m}" ${marcado?'checked':''}>
-      <label for="ch-${m}">${a.nome}${seloTemp(a,mat)}</label>
+      <label for="ch-${m}">${a.nome}${seloTemp(a,mat)}</label>${(()=>{const f=frequenciaAluno(mat,m); return f?`<span style="margin-left:auto;font-size:12px;color:${freqAbaixo(f)?'#b45309;font-weight:600':'#94a3b8'}" title="${f.faltas} falta(s) em ${f.total} aula(s) registrada(s)">${fmtPct(f.pct)}</span>`:'';})()}
     </div>`;
     },
     mat
@@ -2485,6 +2548,17 @@ async function salvarChamada(){
 function notasSoLeitura(){ return (dados.eu||{}).papel==='secretaria'; }
 
 function fmtNota(v){ return String(Number(v)).replace('.',','); }
+
+// Frequência = presenças / aulas com chamada registrada. É só um ALERTA (mínimo de referência: dados.regras_notas.frequencia_minima);
+// não entra na situação (aprovado/recuperação/reprovado) do aluno.
+function frequenciaAluno(materia,m){
+  const vals=Object.values((((dados.materias[materia]||{}).chamadas)||{})[m]||{});
+  if(!vals.length) return null;
+  const pres=vals.filter(v=>v===true).length;
+  return {pct:100*pres/vals.length, faltas:vals.length-pres, total:vals.length};
+}
+function freqAbaixo(f){ return !!f&&f.pct<(regrasNotas().frequencia_minima||75); }
+function fmtPct(p){ return (Number.isInteger(p)?String(p):p.toFixed(1).replace('.',','))+'%'; }
 
 function loadNotas(){
   const mat=chaveDe(document.getElementById('nt-mat').value);
@@ -2779,6 +2853,12 @@ async function salvarNotas(){
     return;
   }
   
+  if(!soma){   // aviso: notas digitadas na escala de 0 a 10 por engano
+    const porAval={};
+    Object.values(notas).forEach(reg=>Object.entries(reg).forEach(([av,v])=>{ if(!ehRecuperacao(av)) (porAval[av]=porAval[av]||[]).push(v); }));
+    const suspeitas=Object.entries(porAval).filter(([,vs])=>vs.length&&Math.max(...vs)>0&&Math.max(...vs)<=10).map(([av])=>textoDe(av));
+    if(suspeitas.length&&!confirm(`Atenção: todas as notas de ${suspeitas.join(', ')} estão entre 0 e 10, mas o sistema usa a escala de 0 a ${R.nota_maxima} (média mínima ${R.media_aprovacao}). Uma nota 7 vale 7 de ${R.nota_maxima} e deixaria o aluno em recuperação.\n\nSalvar assim mesmo?`)) return;
+  }
   const r=await api('/api/notas','POST',{materia:mat,notas,calculo:currentCalculo,pesos});
   if(r.ok){
     await refresh();
@@ -2839,6 +2919,11 @@ function loadBoletim(){
     html+=`<strong>${nome}</strong>`;
     html+=`<span class="media-badge ${badgeClass}">${badgeText}</span>`;
     html+='</div>';
+    const fq=frequenciaAluno(nome,mat);
+    if(fq){
+      const baixa=freqAbaixo(fq);
+      html+=`<div class="regra-notas" style="margin:.5rem 0 .75rem;${baixa?'background:#fef3c7;border-color:#fde68a;color:#92400e':''}">Frequência: <strong>${fmtPct(fq.pct)}</strong> (${fq.faltas} falta(s) em ${fq.total} aula(s) registrada(s)).${baixa?` <strong>Abaixo de ${regrasNotas().frequencia_minima||75}%.</strong> É só um alerta: não altera a situação do aluno.`:''}</div>`;
+    }
     if(avals.length){
       const colunas=[...avals,...colsRec];
       html+='<div class="table-container"><table class="stripe"><thead><tr>';
@@ -3029,6 +3114,7 @@ async function converterNotas(acao){
 
 function baixarBackup(){
   window.location.href='/api/backup';
+  setTimeout(()=>refresh(),3000);   // o servidor registra o download; o aviso some
 }
 
 async function restaurarBackup(){
@@ -3092,6 +3178,20 @@ function atualizarAvisosGerais(){
   }
   const av=document.getElementById('aviso-senha');
   if(av) av.style.display=dados.senha_padrao?'':'none';
+  const ab=document.getElementById('aviso-backup');
+  if(ab){
+    let msg='';
+    if('ultimo_backup' in dados){   // a chave só vem para administrador e secretária
+      const ub=dados.ultimo_backup;
+      if(!ub) msg='Nenhum backup foi baixado ainda.';
+      else{
+        const dias=Math.floor((Date.now()-new Date(ub.em).getTime())/86400000);
+        if(!isNaN(dias)&&dias>=7) msg=`Faz ${dias} dias que ninguém baixa um backup.`;
+      }
+    }
+    ab.style.display=msg?'flex':'none';
+    if(msg) document.getElementById('aviso-backup-texto').textContent=msg;
+  }
 }
 
 const PAPEL_LABEL={admin:'Administrador',secretaria:'Secretária',professor:'Professor'};
