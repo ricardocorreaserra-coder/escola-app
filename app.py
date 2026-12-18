@@ -8,9 +8,9 @@ from openpyxl import load_workbook
 from PIL import Image as PILImage
 from diario_pdf import (
     gerar_diario_pdf, AULAS_POR_DIA,
-    NOTA_MAXIMA, MEDIA_APROVACAO, AVAL_RECUPERACAO,
-    eh_recuperacao, valor_da_avaliacao, avaliacoes_do_diario, rotulo_avaliacao, calcular_situacao,
-    calculo_da_materia, CALCULO_SOMA,
+    NOTA_MAXIMA, MEDIA_APROVACAO, AVAL_RECUPERACAO, FREQUENCIA_MINIMA,
+    eh_recuperacao, avaliacoes_do_diario,
+    calculo_da_materia,
 )
 
 app = Flask(__name__)
@@ -158,6 +158,50 @@ def _apagar_copia(copia_id):
         c.close()
         conn.close()
 
+MAX_HISTORICO = 20000   # linhas guardadas; as mais antigas saem sozinhas
+
+def _agora_br():
+    return datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=-3)))
+
+def _registrar_historico(usuario, eventos):
+    """Grava quem mudou notas/chamadas. Nunca derruba a gravação principal: em caso de falha, só registra no log."""
+    if not eventos:
+        return
+    ph = "%s" if DATABASE_URL else "?"
+    quando = _agora_br().strftime("%d/%m/%Y %H:%M")
+    try:
+        conn = get_conn()
+        c = conn.cursor()
+        try:
+            for tipo, materia, turma, aluno, detalhe in eventos:
+                c.execute(f"INSERT INTO historico_alteracoes (quando, usuario, tipo, materia, turma, aluno, detalhe) "
+                          f"VALUES ({ph},{ph},{ph},{ph},{ph},{ph},{ph})",
+                          [quando, usuario, tipo, materia, turma, aluno, detalhe])
+            c.execute(f"DELETE FROM historico_alteracoes WHERE id <= (SELECT MAX(id) FROM historico_alteracoes) - {MAX_HISTORICO}")
+            conn.commit()
+        finally:
+            c.close()
+            conn.close()
+    except Exception:
+        app.logger.exception("Falha ao gravar o histórico de alterações")
+
+def _fmt_n(v):
+    return "—" if v is None else f"{v:g}"
+
+def _eventos_notas(d, materia, mat_aluno, antes, depois):
+    """Uma linha por avaliação que mudou (nota nova, alterada ou apagada)."""
+    aluno = d["alunos"].get(mat_aluno) or {}
+    turma = turma_na_materia(aluno, materia)
+    out = []
+    for av in list(antes) + [a for a in depois if a not in antes]:
+        a, b = antes.get(av), depois.get(av)
+        if a != b:
+            out.append(("Nota", materia, turma, aluno.get("nome", mat_aluno), f"{av}: {_fmt_n(a)} → {_fmt_n(b)}"))
+    return out
+
+def _fmt_pres(v):
+    return "—" if v is None else ("Presente" if v else "Falta")
+
 class ConflitoDeVersao(Exception):
     """Alguém gravou entre a leitura e a gravação desta requisição."""
 
@@ -207,6 +251,14 @@ def init_db():
         else:
             c.execute("""CREATE TABLE IF NOT EXISTS copias_restauracao (
                          id INTEGER PRIMARY KEY AUTOINCREMENT, criado_em TEXT NOT NULL, usuario TEXT NOT NULL, conteudo TEXT NOT NULL)""")
+        if DATABASE_URL:
+            c.execute("""CREATE TABLE IF NOT EXISTS historico_alteracoes (
+                         id SERIAL PRIMARY KEY, quando TEXT NOT NULL, usuario TEXT NOT NULL, tipo TEXT NOT NULL,
+                         materia TEXT NOT NULL, turma TEXT NOT NULL, aluno TEXT NOT NULL, detalhe TEXT NOT NULL)""")
+        else:
+            c.execute("""CREATE TABLE IF NOT EXISTS historico_alteracoes (
+                         id INTEGER PRIMARY KEY AUTOINCREMENT, quando TEXT NOT NULL, usuario TEXT NOT NULL, tipo TEXT NOT NULL,
+                         materia TEXT NOT NULL, turma TEXT NOT NULL, aluno TEXT NOT NULL, detalhe TEXT NOT NULL)""")
         conn.commit()
         _garantir_coluna_versao(conn, c)
     finally:
@@ -235,7 +287,8 @@ def _migrar_conteudos(d):
             m["conteudos"] = {t: dict(c) for t in sorted(ts)} if ts else {"": dict(c)}
 
 REGRAS_NOTAS = {"nota_maxima": NOTA_MAXIMA, "media_aprovacao": MEDIA_APROVACAO,
-                "recuperacao": AVAL_RECUPERACAO}
+                "recuperacao": AVAL_RECUPERACAO,
+                "frequencia_minima": FREQUENCIA_MINIMA}   # só alerta; não entra na situação do aluno
 
 def _load_db():
     return _load_db_versao()[0]
@@ -412,6 +465,9 @@ def _cursos_do_aluno(d, aluno):
     """Cursos do aluno, deduzidos das matérias com professor atribuído na turma principal dele.
     Vazio = não dá para saber (turma sem atribuições ou matérias sem curso): nesse caso não há restrição."""
     t = aluno.get("turma", "")
+    curso_turma = (d["turmas"].get(t) or {}).get("curso", "")
+    if curso_turma:   # curso definido na turma: vale esse
+        return {curso_turma}
     cursos = set()
     for a in d.get("atribuicoes", []):
         if a.get("turma") == t:
@@ -508,6 +564,8 @@ def get_dados():
     out["regras_notas"] = REGRAS_NOTAS
     out["logins_professores"] = {u["professor"]: login for login, u in d["usuarios"].items()
                                  if u.get("papel") == "professor" and u.get("professor")}
+    if papel in ("admin", "secretaria"):
+        out["ultimo_backup"] = (d.get("config") or {}).get("ultimo_backup")
     if papel != "admin":
         out.pop("config", None)  # logotipo só interessa ao admin
     else:
@@ -861,6 +919,9 @@ def del_curso(nome):
     for mat in d["materias"].values():
         if mat.get("curso") == nome:
             mat["curso"] = ""
+    for t in d["turmas"].values():
+        if isinstance(t, dict) and t.get("curso") == nome:
+            t.pop("curso", None)
     save(d)
     return jsonify({"ok": True})
 
@@ -1378,7 +1439,28 @@ def add_turma():
         return jsonify({"erro": "Nome da turma é obrigatório."}), 400
     if nome in d["turmas"]:
         return jsonify({"erro": "Turma já existe."}), 400
-    d["turmas"][nome] = {}
+    curso = sanitize(request.json.get("curso", ""))
+    if curso and curso not in d["cursos"]:
+        return jsonify({"erro": "Curso não encontrado."}), 404
+    d["turmas"][nome] = {"curso": curso} if curso else {}
+    save(d)
+    return jsonify({"ok": True})
+
+@app.route("/api/turmas/<nome>/curso", methods=["POST"])
+@papel_required("admin", "secretaria")
+def turma_curso(nome):
+    """Define (ou limpa) o curso da turma. Com curso na turma, a regra de reposição por curso deixa de depender de dedução."""
+    d = load()
+    nome = sanitize(nome)
+    curso = sanitize((request.get_json(silent=True) or {}).get("curso", ""))
+    if nome not in d["turmas"]:
+        return jsonify({"erro": "Turma não encontrada."}), 404
+    if curso and curso not in d["cursos"]:
+        return jsonify({"erro": "Curso não encontrado."}), 404
+    if curso:
+        d["turmas"][nome]["curso"] = curso
+    else:
+        d["turmas"][nome].pop("curso", None)
     save(d)
     return jsonify({"ok": True})
 
@@ -1505,6 +1587,7 @@ def salvar_chamada():
         if not permitidas:
             return jsonify({"erro": "Você não leciona esta matéria."}), 403
     chamadas = d["materias"][materia].setdefault("chamadas", {})
+    eventos = []
     for mat, presente in presencas.items():
         mat = sanitize(mat)
         aluno = d["alunos"].get(mat)
@@ -1514,8 +1597,14 @@ def salvar_chamada():
                                        or materia not in aluno.get("materias", [])):
             continue
         for data in datas:
+            antes = chamadas.get(mat, {}).get(data)
+            if antes is None or antes != bool(presente):
+                dt = datetime.datetime.strptime(data, "%Y-%m-%d").strftime("%d/%m/%Y")
+                eventos.append(("Chamada", materia, turma_na_materia(aluno, materia), aluno.get("nome", mat),
+                                f"{dt}: {_fmt_pres(antes)} → {_fmt_pres(bool(presente))}"))
             chamadas.setdefault(mat, {})[data] = bool(presente)
     save(d)
+    _registrar_historico(ud.get("usuario", ""), eventos)
     return jsonify({"ok": True, "datas": datas})
 
 @app.route("/api/notas/converter-escala", methods=["POST"])
@@ -1589,6 +1678,7 @@ def salvar_notas():
             return jsonify({"erro": f"O valor da avaliação “{av}” deve ser maior que 0 e no máximo {NOTA_MAXIMA}."}), 400
     # Mescla por aluno: alunos que não vieram na requisição (ex.: de outra turma) mantêm as notas.
     notas_materia = mat_dados.setdefault("notas", {})
+    eventos = []
     for mat_aluno, evals in input_notas.items():
         mat_aluno = sanitize(mat_aluno)
         aluno = d["alunos"].get(mat_aluno)
@@ -1614,7 +1704,8 @@ def salvar_notas():
                     aluno_grades[aval] = n
             except (ValueError, TypeError):
                 pass
-        notas_materia.pop(mat_aluno, None)
+        antes = notas_materia.pop(mat_aluno, None) or {}
+        eventos += _eventos_notas(d, materia, mat_aluno, antes, aluno_grades)
         if aluno_grades:
             notas_materia[mat_aluno] = aluno_grades
     if calculo == "soma":
@@ -1632,6 +1723,7 @@ def salvar_notas():
         mat_dados.pop("calculo", None)
     mat_dados["pesos"] = pesos
     save(d)
+    _registrar_historico(ud.get("usuario", ""), eventos)   # depois do save: numa repetição por conflito, registra uma vez só
     return jsonify({"ok": True})
 
 @app.route("/api/diario/pdf", methods=["GET"])
@@ -1681,11 +1773,48 @@ def gerar_diario_pdf_rota():
     nome_arquivo = f"Diario_{turma}_{materia}.pdf".replace(" ", "_")
     return send_file(buf, as_attachment=True, download_name=nome_arquivo, mimetype="application/pdf")
 
+@app.route("/api/historico", methods=["GET"])
+@papel_required("admin", "secretaria")
+def ver_historico():
+    """Últimas alterações de notas e chamadas (mais recentes primeiro). Filtros: materia, aluno (parte do nome)."""
+    ph = "%s" if DATABASE_URL else "?"
+    where, params = [], []
+    materia = sanitize(request.args.get("materia", ""))
+    aluno = sanitize(request.args.get("aluno", "")).lower()
+    if materia:
+        where.append(f"materia = {ph}")
+        params.append(materia)
+    if aluno:
+        where.append(f"LOWER(aluno) LIKE {ph}")
+        params.append("%" + aluno.replace("%", "").replace("_", "") + "%")
+    try:
+        limite = max(1, min(int(request.args.get("limite", 200)), 1000))
+    except ValueError:
+        limite = 200
+    sql = "SELECT quando, usuario, tipo, materia, turma, aluno, detalhe FROM historico_alteracoes"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += f" ORDER BY id DESC LIMIT {limite}"
+    conn = get_conn()
+    c = conn.cursor()
+    try:
+        c.execute(sql, params)
+        rows = c.fetchall()
+    finally:
+        c.close()
+        conn.close()
+    campos = ("quando", "usuario", "tipo", "materia", "turma", "aluno", "detalhe")
+    return jsonify({"itens": [dict(zip(campos, r)) for r in rows]})
+
 @app.route("/api/backup", methods=["GET"])
 @papel_required("admin", "secretaria")
 def exportar_backup():
     d = load()
-    if papel_do_usuario(_usuario_atual(d)) != "admin":
+    ud = _usuario_atual(d)
+    d.setdefault("config", {})["ultimo_backup"] = {"em": _agora_br().isoformat(timespec="minutes"),
+                                                    "usuario": ud.get("usuario", "")}
+    save(d)   # lembra quando o último backup foi baixado (alimenta o aviso na tela)
+    if papel_do_usuario(ud) != "admin":
         # a secretária recebe o backup sem os logins (hashes de senha): ela não precisa deles
         d = {k: v for k, v in d.items() if k != "usuarios"}
     conteudo = json.dumps(d, ensure_ascii=False, indent=2)
@@ -1726,6 +1855,9 @@ def _normalizar_backup(bruto):
             return None, "Há uma atribuição inválida no arquivo."
         d["atribuicoes"].append({"professor": a["professor"], "turma": a["turma"], "materia": a["materia"]})
 
+    for t, tv in d["turmas"].items():
+        if not isinstance(tv, dict) or not isinstance(tv.get("curso", ""), str):
+            return None, f"Turma “{nome_ok(t)}” com dados inválidos."
     for mat, a in d["alunos"].items():
         if not isinstance(a, dict) or not isinstance(a.get("nome"), str) or not a["nome"]:
             return None, "Há um aluno com dados inválidos no arquivo."
@@ -1800,6 +1932,9 @@ def _aplicar_restauracao(atual, novo_dados, papel):
     novo_dados.setdefault("usuarios", atual.get("usuarios", {}))
     if papel != "admin":
         novo_dados["config"] = atual.get("config", {})
+    ub = (atual.get("config") or {}).get("ultimo_backup")
+    if ub:   # o aviso de backup não deve voltar ao "nunca" por causa de uma restauração
+        novo_dados.setdefault("config", {})["ultimo_backup"] = ub
     save(novo_dados)
 
 @app.route("/api/backup/restaurar", methods=["POST"])
